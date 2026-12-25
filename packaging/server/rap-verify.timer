@@ -1,0 +1,10 @@
+[Unit]
+Description=RAP: uji pulih setiap jam
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5m
+Persistent=yes
+
+[Install]
+WantedBy=timers.target

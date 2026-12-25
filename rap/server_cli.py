@@ -1,0 +1,640 @@
+"""Perintah rap-server."""
+import argparse, base64, hashlib, ipaddress, json, os, pwd, re, secrets, shutil, signal, subprocess, sys, time
+from pathlib import Path
+
+from . import dashboard, notify, offsite, stores
+from .i18n import LANGS, lang
+from .lab import PG_BIN, restore_in_sandbox
+from .repo import BIN, restic, server_snapshots, server_verify
+from .report import render, ts
+from .s3 import S3Error
+from .util import die, exit_on_signals, lock, write_json, write_private
+
+STATE = Path(os.environ.get("RAP_STATE", "/var/lib/rap"))
+WEB = Path(os.environ.get("RAP_WEB_STATE", "/var/lib/rap-web"))  # ringkasan tanpa rahasia untuk dashboard
+USER = "rap"
+CANARY = "000_rekap_gaji.csv"
+
+
+def drop_root(user=USER):
+    """Semua pekerjaan berjalan sebagai pengguna layanan, termasuk saat dipanggil lewat sudo."""
+    if os.geteuid() == 0:
+        try:
+            u = pwd.getpwnam(user)
+        except KeyError:
+            die(f"pengguna {user} tidak ada; pasang ulang paket")
+        os.initgroups(user, u.pw_gid)
+        os.setgid(u.pw_gid)
+        os.setuid(u.pw_uid)
+        os.environ["HOME"] = str(STATE)
+        os.chdir("/")
+    os.umask(0o077)
+
+
+def config():
+    try:
+        return json.loads((STATE / "server.json").read_text())
+    except FileNotFoundError:
+        die("server belum disiapkan; jalankan: sudo rap-server init --host NAMA_ATAU_IP")
+    except PermissionError:
+        die("butuh hak akses; jalankan dengan sudo")
+
+
+def clients():
+    return sorted(p.stem for p in (STATE / "clients").glob("*.json"))
+
+
+def make_dirs():
+    for d in ("repos", "clients", "reports", "baseline", "offsite"):
+        (STATE / d).mkdir(mode=0o700, exist_ok=True)
+
+
+def use_disk_tmp(name="lain"):
+    """Data klien yang dibuka saat diuji ditaruh di disk RAP: /tmp di Debian ada di memori dan terlalu kecil."""
+    if "TMPDIR" not in os.environ:
+        tmp = STATE / "tmp" / name
+        tmp.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.environ["TMPDIR"] = str(tmp)
+
+
+def cmd_init(a):
+    if (STATE / "server.json").exists():
+        die("server sudah pernah disiapkan")
+    try:
+        san = f"IP:{ipaddress.ip_address(a.host)}"
+    except ValueError:
+        if not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,250}[A-Za-z0-9])?", a.host):
+            die("--host harus nama domain atau alamat IP")
+        san = f"DNS:{a.host}"
+    make_dirs()
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                    "-nodes", "-days", "3650", "-subj", "/CN=rap", "-addext", f"subjectAltName={san}",
+                    "-keyout", STATE / "tls.key", "-out", STATE / "tls.crt"], check=True, capture_output=True)
+    write_private(STATE / "htpasswd", "")
+    write_json(STATE / "server.json", {"host": a.host, "port": a.port, "max_size_gb": a.max_size_gb})
+    print(f"Server siap untuk {a.host}:{a.port}.\nNyalakan: sudo systemctl restart rap-server")
+
+
+def reload_server():
+    """Minta rest-server membaca ulang htpasswd (SIGHUP), supaya klien baru langsung dikenali."""
+    try:
+        pid = int((STATE / "repos" / ".server.pid").read_text())
+        if b"rest-server" in Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[0]:
+            os.kill(pid, signal.SIGHUP)
+    except (OSError, ValueError):
+        pass  # server belum menyala; file dibaca saat start
+
+
+def cmd_add_client(a):
+    cfg = config()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", a.name):
+        die("nama klien hanya boleh huruf kecil, angka, dan tanda hubung")
+    if a.name in clients() or (STATE / "repos" / a.name).exists():
+        die(f"klien {a.name} sudah ada")
+    tables = [t for t in a.tables.split(",") if t]
+    if not tables:
+        die("--tables wajib berisi minimal satu tabel")
+    if a.engine == "mssql" and not cfg.get("mssql_pid"):
+        die("lab SQL Server belum disiapkan; lihat: rap-server mssql-setup --help")
+    password, key = secrets.token_hex(24), secrets.token_hex(32)
+    canary = "nama,jabatan,gaji\n" + "".join(
+        f"Pegawai {secrets.token_hex(3)},Staf,{5_000_000 + secrets.randbelow(9_000_000)}\n" for _ in range(60))
+    restic(STATE / "repos" / a.name, key, "init")
+    c = {
+        "key": key, "max_age_hours": a.max_age_hours, "policy": {
+            "engine": a.engine, "tables": tables, "rto_seconds": a.rto, "timeout": 3600, "checks": [],
+            "canaries": {f"files/{CANARY}": hashlib.sha256(canary.encode()).hexdigest()}}}
+    write_json(STATE / "clients" / f"{a.name}.json", c)
+    add_login(a.name, password)
+    write_enrollment(cfg, a, c, password, canary)
+    print(f"Klien {a.name} terdaftar. File pendaftaran: {a.out}\n"
+          "File ini berisi kunci rahasia: kirim lewat jalur aman, lalu hapus setelah agent disiapkan.")
+
+
+def cmd_renew_client(a):
+    """File pendaftaran baru untuk klien lama: mesin pengganti, atau sandi agent yang bocor."""
+    cfg = config()
+    if a.name not in clients():
+        die(f"klien {a.name} tidak ada")
+    c = json.loads((STATE / "clients" / f"{a.name}.json").read_text())
+    path, want = next(iter(c["policy"]["canaries"].items()))
+    canary = None
+    for snap, _ in reversed(server_snapshots(STATE / "repos" / a.name)):  # isi umpan hanya ada di backup
+        r = restic(STATE / "repos" / a.name, c["key"], "dump", "--no-lock", snap, "/" + path, check=False)
+        if not r.returncode and hashlib.sha256(r.stdout.encode()).hexdigest() == want:
+            canary = r.stdout
+            break
+    if canary is None:
+        die("file umpan asli tidak ada di backup mana pun; daftarkan sebagai klien baru")
+    password = secrets.token_hex(24)
+    ht = STATE / "htpasswd"
+    write_private(ht, "".join(x for x in ht.read_text().splitlines(True) if not x.startswith(a.name + ":")))
+    add_login(a.name, password)
+    write_enrollment(cfg, a, c, password, canary)
+    print(f"File pendaftaran baru: {a.out}\nSandi agent lama langsung tidak berlaku. Kunci enkripsi backup tetap sama.\n"
+          "Kirim lewat jalur aman, lalu hapus setelah agent disiapkan. Buat ulang juga recovery kit.")
+
+
+def write_enrollment(cfg, a, c, password, canary):
+    json.dump({"version": 1, "engine": c["policy"].get("engine", "postgres"), "client": a.name, "repo": f"rest:{base_url(cfg)}{a.name}/",
+               "user": a.name, "password": password, "key": c["key"], "cacert": (STATE / "tls.crt").read_text(),
+               "tables": c["policy"]["tables"], "canary": {"name": CANARY, "content": canary}}, a.out_file, indent=1)
+    a.out_file.close()
+
+
+def cmd_serve(a):
+    cfg = config()
+    cmd = [str(BIN / "rest-server"), "--append-only", "--private-repos", "--path", str(STATE / "repos"),
+           "--htpasswd-file", str(STATE / "htpasswd"), "--listen", f":{cfg['port']}", "--tls",
+           "--tls-cert", str(STATE / "tls.crt"), "--tls-key", str(STATE / "tls.key")]
+    if cfg.get("max_size_gb"):
+        cmd += ["--max-size", str(cfg["max_size_gb"] * 10**9)]
+    write_private(STATE / "repos" / ".server.pid", str(os.getpid()))  # execv mempertahankan PID
+    os.execv(cmd[0], cmd)
+
+
+def load_reports(name):
+    return sorted((json.loads(p.read_text()) for p in (STATE / "reports" / name).glob("*.json")),
+                  key=lambda r: r["backup_time"])
+
+
+def health(name):
+    """Status klien dari sudut pandang operator, termasuk backup yang berhenti datang."""
+    c = json.loads((STATE / "clients" / f"{name}.json").read_text())
+    snaps, reports = server_snapshots(STATE / "repos" / name), load_reports(name)
+    if not snaps:
+        return "BELUM ADA BACKUP", None, None
+    last = snaps[-1][1]
+    clean = [r for r in reports if r["verdict"] == "LULUS"]
+    if time.time() - last > c["max_age_hours"] * 3600:
+        state = "TERLAMBAT"
+    elif not reports or reports[-1]["snapshot"] != snaps[-1][0]:
+        state = "BELUM DIUJI"
+    else:
+        state = reports[-1]["verdict"]
+    return state, last, clean[-1] if clean else None
+
+
+def cmd_mssql_setup(a):
+    cfg = config()
+    if not a.accept_eula:
+        die("baca ketentuan Microsoft di https://go.microsoft.com/fwlink/?linkid=857698, lalu ulangi dengan --accept-eula")
+    if not re.fullmatch(r"Developer|Express|Web|Standard|Enterprise|EnterpriseCore|[A-Z0-9]{5}(-[A-Z0-9]{5}){4}", a.edition):
+        die("--edition harus Developer, Express, Web, Standard, Enterprise, EnterpriseCore, atau kunci produk")
+    print("Menguji SQL Server di lab, sekitar 30 detik...", flush=True)
+    use_disk_tmp()
+    err = restore_in_sandbox(STATE / "baseline", {"checks": [], "engine": "mssql", "mssql_pid": a.edition}, 240).get("error", "")
+    if not err.startswith("restore:"):  # tanpa data, lab yang sehat harus sampai tahap restore
+        die(f"SQL Server tidak bisa menyala di lab: {err}")
+    write_json(STATE / "server.json", cfg | {"mssql_pid": a.edition})
+    print("Lab SQL Server siap." + (" Edisi Developer TIDAK boleh dipakai untuk layanan produksi." if a.edition == "Developer" else ""))
+
+
+def cmd_verify(a):
+    cfg = config()
+    names = [a.client] if a.client else clients()
+    if a.client and a.client not in clients():
+        die(f"klien {a.client} tidak dikenal")
+    failed = False
+    use_disk_tmp("uji")
+    with lock(STATE / "verify.lock"):
+        for left in (STATE / "tmp/uji").glob("*"):  # sisa uji yang terputus mendadak, misalnya listrik padam
+            shutil.rmtree(left, ignore_errors=True) if left.is_dir() else left.unlink()
+        for name in names:
+            c = json.loads((STATE / "clients" / f"{name}.json").read_text())
+            rdir, bfile, repo = STATE / "reports" / name, STATE / "baseline" / f"{name}.json", STATE / "repos" / name
+            rdir.mkdir(mode=0o700, exist_ok=True)
+            snaps = server_snapshots(repo)
+            todo = [s for s in snaps if not (rdir / f"{s[0]}.json").exists()]
+            if a.retest and snaps and snaps[-1] not in todo:
+                todo.append(snaps[-1])
+            for snap, received in todo:
+                base = json.loads(bfile.read_text()) if bfile.exists() else None
+                rep = server_verify(repo, c["key"], snap, received, c["policy"] | {"mssql_pid": cfg.get("mssql_pid")}, base)
+                inv = rep.pop("inventory")
+                if any("No space left on device" in p for p in rep["problems"]):
+                    # Salah server, bukan salah backup: jangan dicatat GAGAL, coba lagi pada jadwal berikutnya.
+                    print(f"{name} {snap[:8]} TIDAK BISA DIUJI: disk server penuh saat memulihkan. Tambah ruang di {os.environ['TMPDIR']}.")
+                    failed = True
+                    break
+                if rep["verdict"] == "LULUS":
+                    write_json(bfile, inv)
+                write_json(rdir / f"{snap}.json", rep | {"snapshot": snap})
+                print(f"{name} {snap[:8]} {rep['verdict']} (pulih {rep['rto_seconds']} detik)")
+                for p in rep["problems"] + rep["signals"]:
+                    print("  -", p)
+            if snaps:
+                write_private(STATE / "reports" / f"{name}.html", render(load_reports(name)[::-1]))
+            state = health(name)[0]
+            if state not in ("LULUS", "BELUM ADA BACKUP"):
+                print(f"PERHATIAN: {name} berstatus {state}")
+                failed = True
+    sys.exit(1 if failed else 0)
+
+
+def offsite_conf():
+    p = STATE / "offsite.json"
+    return json.loads(p.read_text()) if p.exists() else None
+
+
+def copy_state(name, off):
+    if not off:
+        return "TIDAK ADA"
+    if offsite.lagging(STATE / "repos" / name, STATE / "offsite" / f"{name}.json"):
+        return "TERTINGGAL"
+    return "OK" if stores.STORES[off.get("type", "s3")].locked else "TANPA KUNCI"
+
+
+def cmd_status(a):
+    config()
+    off = offsite_conf()
+    print(f"{'KLIEN':<24}{'STATUS':<19}{'SALINAN KEDUA':<15}{'BACKUP TERAKHIR':<26}TITIK PULIH BERSIH")
+    for name in clients():
+        state, last, clean = health(name)
+        print(f"{name:<24}{state:<19}{copy_state(name, off):<15}{ts(last):<26}"
+              f"{clean['id'] + ' ' + ts(clean['backup_time']) if clean else '-'}")
+    if clients() and not kit_ok():
+        print("\nPERHATIAN: recovery kit belum dibuat atau sudah usang. Jalankan: sudo rap-server recovery-kit --out FILE")
+    if notify.health(load("notify.json"), load("notify-state.json", {}), time.time()) == "GAGAL":
+        print("\nPERHATIAN: notifikasi gagal terkirim. Periksa: sudo systemctl status rap-notify")
+
+
+def kit_ok():
+    p = STATE / "kit.sha256"
+    return p.exists() and p.read_text() == kit_digest()
+
+
+def load(name, default=None):
+    p = STATE / name
+    return json.loads(p.read_text()) if p.exists() else default
+
+
+def summary():
+    """Ringkasan untuk dashboard dan notifikasi. Field dipilih satu per satu supaya kunci tidak pernah ikut."""
+    off, out = offsite_conf(), []
+    fields = ("id", "client", "backup_time", "tested_at", "verdict", "rto_seconds", "rto_target", "problems", "signals")
+    brief = lambda r: {k: r[k] for k in fields} | {
+        "checks": [{k: c[k] for k in ("name", "expect", "got", "ok")} for c in r["checks"]]}
+    metrics, days, now = load("metrics.json", {}), {}, time.time()
+    for name in clients():
+        c = json.loads((STATE / "clients" / f"{name}.json").read_text())
+        state, last, clean = health(name)
+        reports = load_reports(name)
+        for day, counts in dashboard.day_counts(reports, now).items():
+            days[day] = [a + b for a, b in zip(days.get(day, (0, 0, 0)), counts)]
+        out.append({"name": name, "state": state, "last_backup": last, "clean": clean and brief(clean),
+                    "snapshots": len(server_snapshots(STATE / "repos" / name)), "max_age_hours": c["max_age_hours"],
+                    "rto_target": c["policy"]["rto_seconds"], "reports": [brief(r) for r in reports[-90:]],
+                    "copy": copy_state(name, off), "size": metrics.get("sizes", {}).get(name)})
+    disk = shutil.disk_usage(STATE)
+    return {"generated": time.time(), "disk": {"free": disk.free, "total": disk.total}, "offsite": bool(off), "kit_ok": kit_ok(),
+            "notify": notify.health(load("notify.json"), load("notify-state.json", {}), time.time()), "clients": out,
+            "days": days, "history": metrics.get("disk", [])}
+
+
+def record_metrics():
+    """Tiap jam: ruang terpakai dan ukuran repo tiap klien, untuk grafik dan perkiraan kapan disk penuh."""
+    try:
+        m = load("metrics.json", {})
+    except ValueError:  # hanya riwayat grafik, jadi file yang rusak dimulai lagi dari kosong
+        (STATE / "metrics.json").unlink()
+        m = {}
+    now, disk = time.time(), m.get("disk", [])
+    if disk and 0 <= now - disk[-1][0] < 3600 and set(m["sizes"]) == set(clients()):
+        return
+    sizes = {name: sum(p.stat().st_size for d in ("data", "index") for p in (STATE / "repos" / name / d).rglob("*") if p.is_file()) for name in clients()}
+    du = shutil.disk_usage(STATE)
+    disk = [x for x in disk if now - 31 * 86400 < x[0] <= now] + [[now, du.total - du.free]]
+    write_json(STATE / "metrics.json", {"disk": disk, "sizes": sizes})
+
+
+def cmd_publish(a):
+    config()
+    stores.write_receipts(STATE / "repos")
+    record_metrics()
+    write_private(WEB / "data.json", json.dumps(summary()), 0o640)
+
+
+def cmd_notify_setup(a):
+    cfg = config()
+    try:
+        conf = notify.parse(a.config_text)
+        if "telegram_token" in conf and "telegram_chat" not in conf:
+            found = "".join(f"\n  telegram_chat={i}   ({name})" for i, name in notify.telegram_chats(conf).items())
+            die("telegram_chat belum diisi. " + (f"Chat yang mengirim pesan ke bot:{found}" if found else
+                "Kirim pesan apa saja ke bot Anda di Telegram, lalu ulangi perintah ini untuk melihat ID-nya."))
+        for name in notify.channels(conf):
+            notify.send(conf, name, f"[RAP] Tes notifikasi dari {cfg['host']}", "Jika pesan ini sampai, notifikasi RAP sudah bekerja.")
+            print(f"Pesan tes terkirim lewat {name}.")
+    except notify.NotifyError as e:
+        die(f"{e}. Pengaturan tidak disimpan.")
+    with lock(STATE / "notify.lock"):
+        write_json(STATE / "notify.json", conf)
+        write_json(STATE / "notify-state.json", {"run": time.time()})  # masalah yang sedang ada dikirim ulang ke tujuan baru
+    print("Pastikan pesannya benar-benar masuk (periksa folder spam). Masalah diperiksa otomatis tiap 5 menit.\n"
+          f"Hapus file {a.config}; isinya sudah tersimpan di server. Lalu buat ulang recovery kit.")
+
+
+def cmd_notify(a):
+    cfg = config()
+    conf = load("notify.json") or die("notifikasi belum disiapkan; lihat README")
+    with lock(STATE / "notify.lock"):
+        try:
+            state = load("notify-state.json", {})
+        except ValueError:
+            state = {}
+        errors = notify.run(conf, summary(), state, cfg["host"])
+        write_json(STATE / "notify-state.json", state)
+    for name, err in errors.items():
+        print(f"PERHATIAN: {name}: {err}")
+    sys.exit(1 if errors else 0)
+
+
+def cmd_dashboard_password(a):
+    config()
+    password = secrets.token_urlsafe(18)
+    write_private(WEB / "auth.json", json.dumps({"sha256": dashboard.digest(password)}), 0o640)
+    print(f"Sandi dashboard: {password}\nSimpan sekarang; sandi ini tidak ditampilkan lagi. Semua sesi lama sudah keluar.\n"
+          "Nyalakan: sudo systemctl start rap-publish rap-dashboard")
+
+
+def cmd_dashboard(a):
+    if not a.demo and not (WEB / "auth.json").exists():
+        die("sandi belum dibuat; jalankan: sudo rap-server dashboard-password")
+    try:
+        dashboard.serve(WEB, a.port, a.demo, a.lang)
+    except OSError as e:
+        die(f"port {a.port} tidak bisa dipakai: {e.strerror}")
+
+
+def add_login(name, password):
+    # SHA-1 cukup di sini: sandi acak 192 bit tidak bisa ditebak, dan bcrypt hilang dari Python 3.13.
+    ht = STATE / "htpasswd"
+    write_private(ht, ht.read_text() + f"{name}:{{SHA}}{base64.b64encode(hashlib.sha1(password.encode()).digest()).decode()}\n")
+    reload_server()
+
+
+def base_url(cfg):
+    return f"https://{'[' + cfg['host'] + ']' if ':' in cfg['host'] else cfg['host']}:{cfg['port']}/"
+
+
+def cmd_accept_copies(a):
+    """Dijalankan di server KEDUA: buat akun append-only untuk menerima salinan dari server utama."""
+    cfg = config()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", a.name):
+        die("nama hanya boleh huruf kecil, angka, dan tanda hubung")
+    user = f"salinan_{a.name}"  # garis bawah tidak boleh ada di nama klien, jadi tidak mungkin bentrok
+    if any(line.startswith(user + ":") for line in (STATE / "htpasswd").read_text().splitlines()):
+        die(f"{a.name} sudah terdaftar")
+    password = secrets.token_hex(24)
+    add_login(user, password)
+    json.dump({"type": "server", "url": base_url(cfg), "user": user, "password": password,
+               "cacert": (STATE / "tls.crt").read_text()}, a.out_file, indent=1)
+    a.out_file.close()
+    print(f"Siap menerima salinan dari {a.name}. Pindahkan {a.out} ke server utama, lalu jalankan di sana:\n"
+          f"sudo rap-server offsite-setup --server {Path(a.out).name}")
+
+
+def folder_conf(path):
+    root = Path(path)
+    if not root.is_absolute() or not root.is_dir():
+        die("--folder harus alamat lengkap folder yang sudah ada")
+    if root.stat().st_dev == STATE.stat().st_dev:
+        die(f"{root} berada di disk yang sama dengan backup utama; pasang (mount) disk atau NAS-nya dulu")
+    if not os.access(root, os.W_OK):
+        die(f"{root} tidak bisa ditulis. Beri izin: sudo chown rap: {root}")
+    mark = root / stores.FolderStore.MARK
+    return {"type": "folder", "path": str(root), "id": mark.read_text() if mark.exists() else secrets.token_hex(16)}
+
+
+def s3_conf(a):
+    if not (a.endpoint and a.region and a.bucket and a.credentials):
+        die("pilih satu: --server FILE, --folder FOLDER, atau untuk S3: --endpoint, --region, --bucket, dan --credentials")
+    creds = dict(line.split("=", 1) for line in a.credentials_text.split() if "=" in line)
+    if not creds.get("access_key") or not creds.get("secret_key"):
+        die("file kredensial harus berisi baris access_key=... dan secret_key=...")
+    if a.retain_days < 2:
+        die("--retain-days minimal 2")
+    return {"type": "s3", "endpoint": a.endpoint.rstrip("/"), "region": a.region, "bucket": a.bucket, "retain_days": a.retain_days,
+            "access_key": creds["access_key"], "secret_key": creds["secret_key"]}
+
+
+def cmd_offsite_setup(a):
+    config()
+    if sum(map(bool, (a.server, a.folder, a.endpoint))) > 1:
+        die("pilih satu jenis penyimpanan saja")
+    try:
+        if a.server:
+            conf = json.loads(a.server_text)
+            if conf.get("type") != "server":
+                die("file --server harus berasal dari: rap-server accept-copies")
+        else:
+            conf = folder_conf(a.folder) if a.folder else s3_conf(a)
+        store = stores.connect(conf)
+        store.prove()
+    except (S3Error, ValueError, KeyError, OSError) as e:
+        die(f"penyimpanan kedua ditolak: {e}")
+    make_dirs()  # server lama yang di-upgrade belum punya folder offsite
+    with lock(STATE / "offsite.lock"):
+        old = offsite_conf()
+        if old and stores.target(old) != stores.target(conf):  # catatan lama tidak berlaku di tempat baru
+            for p in (STATE / "offsite").glob("*.json"):
+                p.unlink()
+        write_json(STATE / "offsite.json", conf)
+    print({"s3": f"Kunci terbukti: objek uji tidak bisa dihapus. Salinan dikunci {conf.get('retain_days')} hari.",
+           "server": "Perlindungan terbukti: server kedua menolak penghapusan. Jaga agar akses admin kedua server berbeda.",
+           "folder": "PERHATIAN: disk ini TIDAK terkunci. Salinan melindungi dari disk rusak, bukan dari peretas yang menguasai server ini."}[conf["type"]]
+          + "\nSalin sekarang: sudo systemctl start rap-offsite\nLalu buat recovery kit: sudo rap-server recovery-kit --out FILE")
+
+
+def cmd_offsite_sync(a):
+    config()
+    conf = offsite_conf() or die("salinan kedua belum disiapkan; lihat: rap-server offsite-setup --help")
+    failed = False
+    with lock(STATE / "offsite.lock"):
+        for name in clients():
+            try:
+                sent, renewed = offsite.sync(conf, name, STATE / "repos" / name, STATE / "offsite" / f"{name}.json")
+                print(f"{name}: {sent} file baru disalin, {renewed} kunci diperpanjang")
+            except (S3Error, ValueError, OSError) as e:
+                print(f"PERHATIAN: {name} gagal disalin: {e}")
+                failed = True
+    sys.exit(1 if failed else 0)
+
+
+KIT_FILES = ("server.json", "offsite.json", "notify.json", "htpasswd", "tls.crt", "tls.key")
+
+
+def kit_content():
+    files = [STATE / n for n in KIT_FILES if (STATE / n).exists()] + sorted((STATE / "clients").glob("*.json"))
+    return {str(p.relative_to(STATE)): p.read_text() for p in files}
+
+
+def kit_digest():
+    return hashlib.sha256(json.dumps(kit_content(), sort_keys=True).encode()).hexdigest()
+
+
+def cmd_recovery_kit(a):
+    config()
+    json.dump({"version": 1, "created": time.time(), "files": kit_content()}, a.out_file, indent=1)
+    a.out_file.close()
+    write_private(STATE / "kit.sha256", kit_digest())
+    print(f"Recovery kit disimpan: {a.out}\nIsinya membuka SEMUA backup klien. Simpan di luar server ini "
+          "(misalnya USB terenkripsi di brankas), lalu hapus dari sini.\nBuat ulang setiap kali klien ditambah.")
+
+
+def cmd_offsite_restore(a):
+    if (STATE / "server.json").exists():
+        die("server ini sudah disiapkan; pemulihan hanya untuk server baru yang kosong")
+    try:
+        kit = json.loads(a.kit_text)
+        files = kit["files"]
+        conf = json.loads(files["offsite.json"])
+    except (ValueError, KeyError) as e:
+        die(f"recovery kit tidak valid atau dibuat sebelum salinan kedua disiapkan: {e!r}")
+    names = [re.fullmatch(r"clients/([a-z0-9][a-z0-9-]*)\.json", n) for n in files]
+    if any(not m and n not in KIT_FILES for m, n in zip(names, files)):
+        die("recovery kit berisi file yang tidak dikenal")
+    make_dirs()
+    for name in (m[1] for m in names if m):
+        repo = STATE / "repos" / name
+        if repo.exists():  # sisa percobaan pemulihan yang terputus; server.json belum ada, jadi aman diulang
+            shutil.rmtree(repo)
+        try:
+            n, bad = offsite.restore(conf, name, repo, STATE / "offsite" / f"{name}.json")
+        except (S3Error, ValueError, OSError) as e:
+            die(f"pemulihan {name} gagal: {e}. Jalankan lagi perintah yang sama untuk mengulang.")
+        print(f"{name}: {n} file dipulihkan" + (f", {bad} versi palsu atau rusak diabaikan" if bad else ""))
+    if "notify.json" in files:  # pengirim baru dianggap mati bila satu jam ke depan belum juga berjalan
+        write_json(STATE / "notify-state.json", {"run": time.time()})
+    for n in sorted(files, key=lambda n: n == "server.json"):  # server.json terakhir: penanda selesai
+        write_private(STATE / n, files[n])
+    write_private(STATE / "kit.sha256", kit_digest())  # kit yang baru dipakai masih berlaku
+    print("Selesai. Nyalakan: sudo systemctl restart rap-server\nUji hasilnya: sudo systemctl start rap-verify")
+
+
+def cmd_report(a):
+    config()
+    src = STATE / "reports" / f"{a.client}.html"
+    if a.client not in clients() or not src.exists():
+        die("laporan belum ada; jalankan verify dulu")
+    lang.set(a.lang)
+    a.out_file.write(render(load_reports(a.client)[::-1]))
+    a.out_file.close()
+    print(f"Laporan disimpan: {a.out}")
+
+
+def cmd_doctor(a):
+    ok = True
+    use_disk_tmp()
+    for name, good in (("PostgreSQL", Path(PG_BIN, "postgres").exists()), ("bubblewrap", bool(shutil.which("bwrap"))),
+                       ("openssl", bool(shutil.which("openssl"))), ("restic", (BIN / "restic").exists()),
+                       ("rest-server", (BIN / "rest-server").exists())):
+        print(f"{'OK   ' if good else 'GAGAL'} {name}")
+        ok &= good
+    if ok:
+        # Tanpa data, lab harus sampai tahap restore; berhenti lebih awal berarti sandbox bermasalah.
+        err = restore_in_sandbox(STATE, {"checks": []}, 60).get("error", "")
+        good = err.startswith("restore:")
+        print(f"{'OK   ' if good else 'GAGAL'} sandbox lab{'' if good else ': ' + err}")
+        ok &= good
+    pid = json.loads((STATE / "server.json").read_text()).get("mssql_pid") if (STATE / "server.json").exists() else None
+    if ok and pid:
+        err = restore_in_sandbox(STATE / "baseline", {"checks": [], "engine": "mssql", "mssql_pid": pid}, 240).get("error", "")
+        ok = err.startswith("restore:")
+        print(f"{'OK   ' if ok else 'GAGAL'} lab SQL Server{'' if ok else ': ' + err}")
+    sys.exit(0 if ok else 1)
+
+
+def enter_lab_profile():
+    """Ubuntu 24.04+ memblokir sandbox lab tanpa profil AppArmor. Layanan systemd sudah memakainya; perintah manual belum."""
+    try:
+        if (os.geteuid() == 0 and shutil.which("aa-exec")
+                and Path("/proc/self/attr/current").read_text().strip("\0\n") == "unconfined"
+                and "\nrap-lab " in "\n" + Path("/sys/kernel/security/apparmor/profiles").read_text()):
+            os.execvp("aa-exec", ["aa-exec", "-p", "rap-lab", "--", *sys.argv])
+    except OSError:
+        pass  # tanpa AppArmor tidak ada yang perlu dimasuki
+
+
+def main():
+    p = argparse.ArgumentParser(prog="rap-server", description="Server backup dan uji pemulihan")
+    s = p.add_subparsers(dest="cmd", required=True)
+    c = s.add_parser("init", help="siapkan server ini")
+    c.add_argument("--host", required=True, help="nama domain atau IP yang dihubungi agent")
+    c.add_argument("--port", type=int, default=8443)
+    c.add_argument("--max-size-gb", type=int, help="batas total penyimpanan")
+    c = s.add_parser("renew-client", help="file pendaftaran baru untuk klien lama (mesin pengganti atau sandi bocor)")
+    c.add_argument("name")
+    c.add_argument("--out", required=True)
+    c = s.add_parser("add-client", help="daftarkan klien baru")
+    c.add_argument("name")
+    c.add_argument("--tables", required=True, help="tabel wajib, dipisah koma")
+    c.add_argument("--engine", choices=("postgres", "mssql"), default="postgres", help="database klien; mssql untuk agent Windows")
+    c.add_argument("--rto", type=int, default=3600, help="target waktu pulih (detik)")
+    c.add_argument("--max-age-hours", type=int, default=26, help="batas usia backup sebelum dianggap terlambat")
+    c.add_argument("--out", required=True, help="file pendaftaran untuk agent")
+    c = s.add_parser("mssql-setup", help="siapkan lab SQL Server untuk klien Windows")
+    c.add_argument("--edition", required=True, help="Developer (hanya uji), Express, Standard, ..., atau kunci produk")
+    c.add_argument("--accept-eula", action="store_true", help="menyetujui ketentuan lisensi Microsoft SQL Server")
+    s.add_parser("serve", help="jalankan server backup (dipakai systemd)")
+    c = s.add_parser("verify", help="uji pulih semua backup baru")
+    c.add_argument("client", nargs="?")
+    c.add_argument("--retest", action="store_true", help="uji lagi backup terbaru")
+    s.add_parser("status", help="ringkasan semua klien")
+    c = s.add_parser("report", help="ekspor laporan HTML")
+    c.add_argument("client")
+    c.add_argument("--out", required=True)
+    c.add_argument("--lang", choices=LANGS, default="id", help="bahasa laporan")
+    c = s.add_parser("offsite-setup", help="pilih tempat salinan kedua: server lain, disk/NAS, atau cloud S3")
+    c.add_argument("--server", help="file dari 'rap-server accept-copies' di server kedua")
+    c.add_argument("--folder", help="disk, USB, atau NAS yang sudah di-mount; TIDAK terkunci")
+    c.add_argument("--endpoint", help="S3: misalnya https://s3.ap-southeast-1.amazonaws.com")
+    c.add_argument("--region", help="S3")
+    c.add_argument("--bucket", help="S3: bucket dengan Object Lock aktif")
+    c.add_argument("--credentials", help="S3: file berisi access_key=... dan secret_key=...")
+    c.add_argument("--retain-days", type=int, default=30, help="S3: masa kunci; TIDAK bisa dibatalkan")
+    c = s.add_parser("accept-copies", help="jadikan server ini tempat salinan kedua untuk server RAP lain")
+    c.add_argument("name", help="nama server utama")
+    c.add_argument("--out", required=True)
+    s.add_parser("offsite-sync", help="salin backup baru ke penyimpanan kedua")
+    c = s.add_parser("recovery-kit", help="ekspor semua kunci untuk membangun ulang server")
+    c.add_argument("--out", required=True)
+    c = s.add_parser("offsite-restore", help="bangun ulang server kosong dari salinan kedua")
+    c.add_argument("--kit", required=True)
+    c = s.add_parser("notify-setup", help="atur peringatan lewat email dan Telegram")
+    c.add_argument("--config", required=True, help="file pengaturan; contohnya di README")
+    s.add_parser("notify", help="kirim peringatan yang perlu dikirim (dipakai systemd)")
+    s.add_parser("publish", help="perbarui data dashboard (dipakai systemd)")
+    s.add_parser("dashboard-password", help="buat sandi baru untuk dashboard web")
+    c = s.add_parser("dashboard", help="jalankan dashboard web di 127.0.0.1")
+    c.add_argument("--port", type=int, default=8470)
+    c.add_argument("--lang", choices=LANGS, default="id", help="bahasa awal; pengunjung bisa menggantinya")
+    c.add_argument("--demo", action="store_true", help="data contoh tanpa login, untuk demo")
+    s.add_parser("doctor", help="periksa kesiapan mesin")
+    a = p.parse_args()
+    if a.cmd in ("doctor", "verify", "mssql-setup"):
+        enter_lab_profile()
+    if a.cmd not in ("serve", "dashboard"):  # layanan yang menyala terus tidak menyimpan data sementara
+        exit_on_signals()
+    for arg in ("kit", "credentials", "config", "server"):  # dibaca sebagai pemanggil, sebelum hak root dilepas
+        if getattr(a, arg, None):
+            try:
+                setattr(a, arg + "_text", Path(getattr(a, arg)).read_text())
+            except (OSError, UnicodeDecodeError) as e:
+                die(f"tidak bisa membaca {getattr(a, arg)}: {e}")
+    if getattr(a, "out", None):  # dibuka sebagai pemanggil, sebelum hak root dilepas
+        try:
+            a.out_file = os.fdopen(os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w")
+        except OSError as e:
+            die(f"tidak bisa membuat {a.out}: {e.strerror}")
+    if getattr(a, "out", None):
+        # Proses induk tetap pemanggil (mungkin root), supaya file yang gagal ditulis bisa dibersihkan.
+        pid = os.fork()
+        if pid:
+            code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+            if code:
+                os.unlink(a.out)
+            sys.exit(code and 1)
+    drop_root("rap-web" if a.cmd == "dashboard" else USER)  # dashboard tidak boleh bisa membaca kunci
+    globals()["cmd_" + a.cmd.replace("-", "_")](a)

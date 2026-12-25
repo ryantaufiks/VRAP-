@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+  install -d -m 0700 /etc/rap-agent /var/lib/rap-agent
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    systemctl enable rap-agent.timer
+    systemctl restart rap-agent.timer
+  fi
+  [ -e /etc/rap-agent/agent.json ] || echo "Langkah berikut: sudo rap-agent setup --help"
+fi

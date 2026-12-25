@@ -1,0 +1,22 @@
+[Unit]
+Description=RAP: dashboard web (127.0.0.1:8470)
+ConditionPathExists=/var/lib/rap-web/auth.json
+
+[Service]
+User=rap-web
+ExecStart=/usr/bin/rap-server dashboard
+Restart=on-failure
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+InaccessiblePaths=-/var/lib/rap
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressAllow=localhost
+IPAddressDeny=any
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

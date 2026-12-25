@@ -1,0 +1,275 @@
+# RAP: Recovery Assurance Platform
+
+Backup terenkripsi yang tidak bisa dihapus agent, diuji pulih otomatis, dengan laporan bukti.
+
+**Status 0.9.1: prototipe.** Klien Linux dengan PostgreSQL. Agent Windows dengan SQL Server
+sudah diuji di satu mesin Windows Server 2022 (Server Core) dengan SQL Server 2022 Express. Jangan dipakai untuk data klien sungguhan.
+
+## Pasang server (Ubuntu 24.04 atau Debian 13)
+
+Sudah diuji: server utama di Ubuntu 24.04, server kedua di Debian 13, dan klien di keduanya, lewat jaringan antar dua VM.
+
+    sudo apt install ./rap-server_0.9.1_amd64.deb
+    sudo rap-server init --host backup.contoh.com
+    sudo systemctl restart rap-server
+    sudo rap-server add-client toko-a --tables customers,orders --out toko-a.enroll
+
+Buka port TCP 8443 dari mesin klien. `toko-a.enroll` berisi kunci rahasia: kirim lewat jalur aman.
+
+## Pasang agent (di mesin klien)
+
+    sudo apt install ./rap-agent_0.9.1_amd64.deb
+
+Buat pengguna database yang hanya bisa membaca (ganti `SANDI`):
+
+    sudo -u postgres psql -c "CREATE ROLE backup LOGIN PASSWORD 'SANDI'" -c "GRANT pg_read_all_data TO backup"
+    echo '127.0.0.1:5432:toko:backup:SANDI' | sudo install -m 0600 /dev/stdin /etc/rap-agent/pgpass
+
+Hubungkan ke server:
+
+    sudo rap-agent setup --enroll toko-a.enroll --files /srv/toko \
+      --dsn "host=127.0.0.1 user=backup dbname=toko"
+    sudo rap-agent backup
+    rm toko-a.enroll
+
+Agent membutuhkan ruang kosong sebesar data yang dicadangkan.
+
+**Versi PostgreSQL di server RAP harus sama atau lebih baru dari milik klien.** Ubuntu 24.04 membawa versi 16, sedangkan
+Debian 13 membawa versi 17. Bila klien lebih baru, pasang versinya di server RAP dari repositori resmi PostgreSQL:
+
+    sudo apt install postgresql-common
+    sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+    sudo apt install postgresql-17
+
+RAP otomatis memakai versi terbaru yang terpasang.
+
+## Klien Windows dengan SQL Server
+
+**Di server RAP, sekali saja.** Lab memulihkan backup ke SQL Server 2022 for Linux, yang perlu dipasang terpisah
+dari [repositori Microsoft](https://learn.microsoft.com/sql/linux/sql-server-linux-setup). Layanannya tidak perlu
+dinyalakan (`sudo systemctl disable --now mssql-server`). Server butuh RAM bebas minimal 2 GB dan disk bebas sebesar
+data klien terbesar (dua kali: file `.bak` dan hasil pulihnya).
+
+    sudo rap-server mssql-setup --edition Developer --accept-eula
+    sudo rap-server add-client toko-b --engine mssql --tables dbo.Pelanggan,dbo.Pesanan --out toko-b.enroll
+
+Edisi `Developer` hanya boleh untuk pengembangan dan uji. Untuk layanan berbayar pakai edisi yang lisensinya sesuai.
+
+**Di Windows Server**, buka PowerShell sebagai Administrator dengan akun yang menjadi sysadmin SQL Server:
+
+    .\rap-agent-0.9.1.exe setup --enroll toko-b.enroll --files D:\Data --database Toko   # tambah --every-hours 1 untuk backup tiap jam
+    & "C:\Program Files\RAP Agent\rap-agent.exe" backup
+    del toko-b.enroll
+
+Untuk instance bernama, tambahkan `--instance SQLEXPRESS`. `setup` memasang program, memberi akun SYSTEM hak baca dan
+backup hanya untuk database itu, menaruh file umpan, dan membuat jadwal harian sekitar 01.00 di Task Scheduler.
+
+- Backup dibuat dengan `COPY_ONLY`, jadi tidak mengganggu rangkaian backup lain milik klien.
+- Agent membutuhkan ruang kosong di drive C sebesar database ditambah file yang dicadangkan.
+- Jumlah baris dihitung sebelum dan sesudah backup; hasil pulih harus berada di antaranya. Tabel yang banyak ditambah
+  **dan** dihapus pada saat bersamaan bisa salah dinyatakan gagal; jangan jadikan tabel seperti itu `--tables`.
+- Belum didukung: database dengan TDE, SQL Server lebih baru dari 2022, beberapa database sekaligus, Active Directory.
+- SQL Server biasanya baru menyala sekitar dua menit setelah Windows boot; backup manual sebelum itu akan gagal.
+- Belum diuji: Windows Server 2016/2019/2025, versi dengan desktop, SQL Server Standard, dan database besar.
+- File exe belum ditandatangani, jadi SmartScreen atau antivirus bisa memperingatkan.
+
+## Memulihkan data klien
+
+Hasil pemulihan selalu masuk ke folder dan database **baru**. Data yang sudah ada tidak pernah ditimpa, jadi perintah ini aman dicoba.
+
+**1. Bersihkan mesinnya dulu.** Setelah serangan, pasang ulang sistem operasi atau pakai mesin baru. Memulihkan ke mesin yang
+masih dikuasai penyerang tidak ada gunanya.
+
+**2. Ambil ID titik pulih bersih** dari dashboard atau `sudo rap-server status`. Jangan sekadar memilih yang terbaru.
+Backup dari mesin yang sudah dibajak bisa membawa perintah database berbahaya, jadi pakai hanya titik yang LULUS.
+
+**3. Mesin pengganti saja:** buat pendaftaran baru di server RAP. Sandi agent lama langsung tidak berlaku.
+
+    sudo rap-server renew-client toko-a --out toko-a.enroll
+
+**4. Pulihkan di klien.** Di Linux (untuk mesin pengganti, pasang `rap-agent` dan PostgreSQL, buat pengguna databasenya, lalu
+tambahkan `--enroll toko-a.enroll`):
+
+    sudo rap-agent restore                      # daftar backup
+    sudo rap-agent restore ID --to /srv/pulih --database toko_pulih --owner PENGGUNA_APLIKASI
+
+Di Windows, dari PowerShell sebagai Administrator dengan akun sysadmin SQL Server (untuk mesin pengganti, jalankan
+`.\rap-agent-0.9.1.exe` dan tambahkan `--enroll toko-b.enroll`, serta `--instance SQLEXPRESS` bila perlu):
+
+    & "C:\Program Files\RAP Agent\rap-agent.exe" restore ID --to D:\Pulih --database Toko_Pulih
+
+Tiap file dicocokkan dengan catatan backup, dan jumlah baris tabel wajib dihitung ulang.
+
+**5. Periksa hasilnya, lalu arahkan aplikasi** ke database baru dan salin isi folder `files` ke tempat aplikasi.
+
+**6. Mesin pengganti saja:** jalankan `rap-agent setup` dengan pendaftaran yang sama agar backup berjalan lagi, lalu buat ulang recovery kit.
+
+- Folder hasil hanya bisa dibuka administrator. Di Windows, **salin** isinya, jangan dipindah, supaya izinnya mengikuti folder tujuan.
+- Linux: pemilik dan izin file ikut kembali untuk backup yang dibuat agent 0.8.0 ke atas. Windows: izin file tidak ikut.
+- Hak akses (GRANT) PostgreSQL tidak ikut; `--owner` menjadikan pengguna aplikasi pemilik semua tabel.
+- SQL Server: login ada di luar database. Di mesin pengganti, buat ulang login aplikasi dan hubungkan dengan `ALTER USER ... WITH LOGIN = ...`.
+- Butuh ruang kosong sekitar dua kali ukuran backup di Linux dan tiga kali di Windows bila database ikut dipulihkan.
+
+## Salinan kedua (sangat disarankan)
+
+Tanpa ini, siapa pun yang menguasai root di server RAP bisa menghapus semua backup. Pilih salah satu tempat:
+
+| Tempat | Tahan peretas yang menguasai server utama? | Cocok untuk |
+|---|---|---|
+| **Server kedua milik sendiri** | Ya, menolak hapus dan timpa | Tanpa cloud, data tetap di tempat Anda |
+| **Cloud S3** (AWS, Wasabi, Backblaze B2, dan lain-lain) | Ya, terkunci selama masa simpan | Tidak punya lokasi kedua |
+| **Disk, USB, atau NAS** | **Tidak**, hanya tahan disk rusak | Perlindungan dasar atau tambahan |
+
+Setelah memilih, jalankan `sudo systemctl start rap-offsite`, lalu `sudo rap-server recovery-kit --out rap-kit.json`.
+Salinan berjalan otomatis tiap 30 menit. Hanya satu tempat aktif pada satu waktu; menggantinya berarti menyalin semua
+dari awal, dan salinan di tempat lama tidak dihapus.
+
+**Simpan `rap-kit.json` di luar server.** Tanpa kit, salinan kedua tidak bisa dibuka. Buat ulang tiap ada klien baru.
+
+### Server kedua milik sendiri
+
+Pasang `rap-server` di mesin lain, sebaiknya di lokasi lain. Di **server kedua**:
+
+    sudo rap-server init --host cadangan.contoh.com
+    sudo systemctl restart rap-server
+    sudo rap-server accept-copies utama --out salinan.enroll
+
+Pindahkan `salinan.enroll` ke **server utama** lewat jalur aman, lalu di sana:
+
+    sudo rap-server offsite-setup --server salinan.enroll
+    shred -u salinan.enroll
+
+- **Gunakan sandi admin dan kunci SSH yang berbeda** di kedua server. Peretas yang bisa masuk ke keduanya bisa menghapus semuanya.
+- Peretas di server utama masih bisa memenuhi disk server kedua. Batasi dengan `init --max-size-gb`.
+- Belum ada penghapusan otomatis salinan lama di server kedua.
+
+### Disk, USB, atau NAS
+
+Pasang (mount) disknya, misalnya di `/mnt/cadangan`, dan pastikan terpasang lagi setelah reboot (`/etc/fstab`). Lalu:
+
+    sudo chown rap: /mnt/cadangan
+    sudo rap-server offsite-setup --folder /mnt/cadangan
+
+Folder di bawah `/home` tidak bisa dipakai. Jika disk terlepas, penyalinan berhenti dengan pesan, bukan menulis ke disk
+utama. Bila NAS punya fitur snapshot, aktifkan di sana supaya salinan yang terhapus masih bisa dikembalikan.
+
+### Cloud S3
+
+1. Di **akun cloud terpisah**, buat bucket baru dengan **Object Lock aktif**, di negara yang sama dengan data klien
+   (di AWS: Jakarta `ap-southeast-3`, Singapura `ap-southeast-1`). Penyedianya harus mendukung mode *compliance*.
+2. Buat pengguna khusus dengan izin berikut saja, tanpa izin hapus:
+   `s3:PutObject`, `s3:PutObjectRetention`, `s3:GetObject`, `s3:GetObjectVersion`, `s3:ListBucketVersions`,
+   `s3:GetBucketObjectLockConfiguration`.
+3. Simpan kuncinya di file `s3.txt` (dua baris: `access_key=...` dan `secret_key=...`), lalu:
+
+       sudo rap-server offsite-setup --endpoint https://s3.ap-southeast-3.amazonaws.com \
+         --region ap-southeast-3 --bucket NAMA_BUCKET --credentials s3.txt --retain-days 30
+       shred -u s3.txt
+
+- **Masa kunci tidak bisa dibatalkan**, termasuk oleh Anda. Biaya penyimpanan dan permintaan hapus data pribadi
+  (UU PDP/PDPA) harus diperhitungkan sebelum memilih `--retain-days`. Kunci diperpanjang selama server hidup.
+- Setelah server mati, waktu untuk memulihkan minimal setengah dari `--retain-days`.
+
+Untuk S3 dan server kedua, `offsite-setup` membuktikan perlindungannya: ia mengirim file uji dan memastikan file itu
+tidak bisa dihapus. Penyimpanan yang gagal ujian ini ditolak.
+
+### Membangun ulang server yang hilang
+
+Pasang `rap-server` di mesin baru, arahkan nama domain lama ke sana, lalu:
+
+    sudo rap-server offsite-restore --kit rap-kit.json
+    sudo systemctl restart rap-server
+    sudo systemctl start rap-verify
+
+Agent tersambung kembali tanpa didaftarkan ulang. Bila server lama dibobol, ganti kunci penyimpanan kedua dan daftarkan ulang klien.
+
+## Dashboard web
+
+    sudo rap-server dashboard-password      # tampil sekali, simpan
+    sudo systemctl start rap-publish rap-dashboard
+
+Dashboard hanya bisa dibuka dari server itu sendiri (`127.0.0.1:8470`). Dari laptop Anda, pakai terowongan SSH
+lalu buka http://127.0.0.1:8470:
+
+    ssh -L 8470:127.0.0.1:8470 pengguna@backup.contoh.com
+
+Untuk akses lewat domain, pasang reverse proxy HTTPS (misalnya Caddy atau nginx) di server yang sama yang
+meneruskan ke `127.0.0.1:8470` dan mengirim `X-Forwarded-Proto: https`. Jangan pernah membukanya lewat HTTP biasa.
+
+- Tersedia dalam bahasa Indonesia dan Inggris. Tombol di kanan atas mengganti bahasa untuk browser itu saja.
+- Hanya baca: tidak ada tombol yang mengubah server. Data klien diterbitkan tiap menit, dan halaman yang terbuka
+  memperbarui dirinya sendiri tanpa dimuat ulang.
+- Grafik "Aktivitas server sekarang" (data masuk, prosesor, memori) diperbarui tiap 2 detik dan menyimpan 5 menit terakhir.
+  Angkanya untuk seluruh server, bukan per klien. "Data masuk" menghitung semua lalu lintas jaringan, tidak hanya backup.
+- Perkiraan kapan disk penuh muncul setelah 4 hari, dihitung dari laju pemakaian 30 hari terakhir. Ukuran klien dihitung tiap jam.
+- Berjalan sebagai pengguna `rap-web`, yang tidak bisa membaca kunci maupun backup.
+- Satu sandi untuk operator; belum ada akun per klien. Jangan beri sandi ini ke klien.
+- Membuat sandi baru langsung mengeluarkan semua sesi. Sandi tidak ikut recovery kit.
+
+Demo dengan data contoh, tanpa memasang apa pun di server: `./demo.sh`, atau `rap-server dashboard --demo`. Untuk demo yang
+langsung berbahasa Inggris: `./demo.sh --lang en`.
+
+## Notifikasi email dan Telegram
+
+Tulis pengaturan di sebuah file, misalnya `notif.txt` (isi salah satu atau keduanya):
+
+    smtp_host=smtp.contoh.com
+    smtp_port=587
+    smtp_user=rap@contoh.com
+    smtp_password=SANDI_APLIKASI
+    mail_from=rap@contoh.com
+    mail_to=anda@contoh.com, rekan@contoh.com
+    telegram_token=TOKEN_DARI_BOTFATHER
+    telegram_chat=ID_CHAT
+
+Lalu pasang. Perintah ini mengirim pesan tes dan hanya menyimpan pengaturan bila semuanya terkirim:
+
+    chmod 600 notif.txt
+    sudo rap-server notify-setup --config notif.txt
+    rm notif.txt
+
+- **Telegram:** buat bot lewat @BotFather, kirim pesan apa saja ke bot itu, lalu jalankan `notify-setup` tanpa baris
+  `telegram_chat`. Perintahnya menampilkan ID chat yang harus diisi.
+- **Email:** selalu terenkripsi (port 465, atau STARTTLS di port lain). Gmail dan Outlook memerlukan sandi aplikasi.
+- Masalah diperiksa tiap 5 menit. Tanda ransomware baru diketahui setelah backup diuji pulih, jadi peringatannya
+  menyusul backup malam, bukan saat serangan terjadi.
+- Tiap masalah dikirim sekali, diingatkan sekali sehari, lalu dikabari saat selesai.
+- **Jika lebih dari seminggu tidak ada pesan sama sekali, periksa server.** RAP mengirim kabar mingguan saat semuanya
+  sehat; server yang mati total tidak bisa memberi tahu Anda.
+- Pesan memuat nama klien dan kondisinya, tanpa nama file atau isi data. Telegram dan penyedia email bisa membacanya.
+- Buat ulang recovery kit setelah mengubah pengaturan ini.
+
+## Pemakaian sehari-hari
+
+| Perintah | Fungsi |
+|---|---|
+| `sudo rap-server doctor` | Periksa kesiapan mesin server |
+| `sudo rap-server status` | Status semua klien |
+| `sudo systemctl start rap-verify` | Uji pulih sekarang (otomatis tiap jam) |
+| `sudo rap-server report toko-a --out laporan.html` | Ekspor laporan bukti (tambahkan `--lang en` untuk bahasa Inggris) |
+| `sudo rap-server renew-client toko-a --out FILE` | Pendaftaran baru untuk mesin pengganti atau sandi agent yang bocor |
+| `sudo rap-agent restore` | Daftar backup, dan pemulihan bila diberi ID |
+| `sudo rap-agent status` | Hasil backup terakhir (otomatis tiap malam sekitar 01.00) |
+
+Pemeriksaan bisnis (kueri SQL dan hasil yang diharapkan) ditambahkan di bagian `checks` pada
+`/var/lib/rap/clients/NAMA.json`:
+
+    {"name": "tidak ada order yatim", "expect": 0, "sql": "SELECT count(*) FROM ..."}
+
+## Batas yang diketahui
+
+- Pemulihan klien selalu mengembalikan seluruh backup, belum bisa memilih satu file atau satu tabel.
+- Uji dua mesin memakai VM di satu komputer, belum lewat internet.
+- Baru dashboard dan laporan bukti yang berbahasa Inggris. Perintah, notifikasi, dan panduan ini masih berbahasa Indonesia.
+- Root di server bisa membaca kunci dan isi backup klien. Salinan kedua mencegah penghapusan, bukan pencurian.
+- Salinan kedua diuji dengan S3 tiruan dan pustaka resmi AWS, belum dengan penyedia S3 sungguhan.
+- Belum ada retensi: penyimpanan terus bertambah. Batasi dengan `init --max-size-gb`.
+- Notifikasi diuji dengan server email dan Telegram tiruan, belum dengan penyedia sungguhan.
+- Lab memakai sandbox yang berbagi kernel dengan host, bukan VM.
+
+## Pengembangan
+
+    ./build.sh       # membuat dist/*.deb
+    ./run_tests.sh   # semua tes, sekitar 3 menit
+
+`go/` berisi agent Windows dan penguji pulih SQL Server. `.tools/` berisi Go 1.26, SQL Server 2022 (lisensi Developer), Restic 0.16.4 (paket Ubuntu) dan rest-server 0.15.0 (rilis GitHub).

@@ -1,0 +1,13 @@
+[Unit]
+Description=RAP: uji pulih backup baru
+ConditionPathExists=/var/lib/rap/server.json
+
+[Service]
+Type=oneshot
+User=rap
+ExecStart=/usr/bin/rap-server verify
+AppArmorProfile=-rap-lab
+NoNewPrivileges=yes
+PrivateTmp=yes
+Nice=10
+TimeoutStartSec=6h

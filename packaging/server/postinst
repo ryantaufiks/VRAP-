@@ -1,0 +1,22 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+  getent passwd rap >/dev/null || useradd --system --user-group --home-dir /var/lib/rap \
+    --no-create-home --shell /usr/sbin/nologin rap
+  install -d -o rap -g rap -m 0700 /var/lib/rap
+  # Dashboard berjalan sebagai pengguna terpisah yang hanya bisa membaca ringkasan.
+  getent passwd rap-web >/dev/null || useradd --system --user-group --home-dir /var/lib/rap-web \
+    --no-create-home --shell /usr/sbin/nologin rap-web
+  install -d -o rap -g rap-web -m 2750 /var/lib/rap-web
+  P=/usr/lib/rap-server/apparmor
+  if command -v apparmor_parser >/dev/null && apparmor_parser -Q -K "$P" 2>/dev/null; then
+    install -m 0644 "$P" /etc/apparmor.d/rap-lab
+    apparmor_parser -r /etc/apparmor.d/rap-lab 2>/dev/null || true
+  fi
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    systemctl enable rap-server.service rap-dashboard.service rap-verify.timer rap-offsite.timer rap-publish.timer rap-notify.timer
+    systemctl restart rap-server.service rap-dashboard.service rap-verify.timer rap-offsite.timer rap-publish.timer rap-notify.timer
+  fi
+  [ -e /var/lib/rap/server.json ] || echo "Langkah berikut: sudo rap-server init --host NAMA_ATAU_IP"
+fi
