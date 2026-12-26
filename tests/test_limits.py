@@ -85,8 +85,9 @@ class LimitsTest(unittest.TestCase):
     def test_greedy_client_is_stopped_alone(self):
         self.send("toko", 3_000_000)
         self.cli("recovery-kit", "--out", self.tmp / "kit")
-        p = self.state / "clients/toko.json"
-        p.write_text(json.dumps(json.loads(p.read_text()) | {"max_gb": 0.002}))
+        self.assertIn("limit 0.002 GB", self.cli("limit", "toko", "--max-gb", 0.002))
+        for bad in ("-1", "nan", "inf", "x"):
+            self.cli("limit", "toko", f"--max-gb={bad}", ok=False)
         self.cli("recovery-kit", "--out", self.tmp / "kit2")
         self.cli("publish")
         time.sleep(.5)

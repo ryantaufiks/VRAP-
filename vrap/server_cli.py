@@ -541,6 +541,13 @@ def cmd_offsite_remove(a):
     print(f"Stopped copying to {a.kind}. The copies already there were not deleted. Create the recovery kit again.")
 
 
+def gigabytes(text):
+    v = float(text)
+    if not 0 <= v < 1e6:
+        raise ValueError
+    return int(v) if v == int(v) else v
+
+
 def cmd_limit(a):
     config()
     if a.name not in clients():
@@ -771,7 +778,7 @@ def main():
     c.add_argument("--rto", type=int, default=3600, help="recovery time target (seconds)")
     c.add_argument("--every-hours", type=int, default=1, help="hours between backups, 1 to 24 (default: 1)")
     c.add_argument("--max-age-hours", type=int, help="backup age that counts as overdue (default: backup interval + 2)")
-    c.add_argument("--max-gb", type=int, default=20, help="storage limit for this client (default: 20)")
+    c.add_argument("--max-gb", type=gigabytes, default=20, help="storage limit for this client (default: 20)")
     c.add_argument("--out", required=True, help="enrollment file for the agent")
     c = s.add_parser("mssql-setup", help="set up the SQL Server lab for Windows clients")
     c.add_argument("--edition", required=True, help="Developer (testing only), Express, Standard, ..., or a product key")
@@ -813,7 +820,7 @@ def main():
     c.add_argument("kind", choices=tuple(stores.STORES))
     c = s.add_parser("limit", help="show or change one client's storage limit and retention")
     c.add_argument("name")
-    c.add_argument("--max-gb", type=int, help="0 means no limit")
+    c.add_argument("--max-gb", type=gigabytes, help="0 means no limit")
     c.add_argument("--keep", metavar="ALL,DAILY,MONTHLY", help="retention in days (default: 2,30,365)")
     c = s.add_parser("prune", help="remove old backups according to retention (runs daily)")
     c.add_argument("--dry-run", action="store_true", help="only show what would happen")
