@@ -39,6 +39,16 @@ def load():
     return cfg, {k: cfg[k] for k in REMOTE} | {"cacert": CONF / "server.crt"}
 
 
+def schedule(every, units=Path("/etc/systemd/system")):
+    """Ganti jadwal bawaan (harian) lewat drop-in, supaya tidak tertimpa saat paket diperbarui."""
+    d = units / "rap-agent.timer.d"
+    d.mkdir(exist_ok=True)
+    when = "*-*-* 01:00:00" if every == 24 else f"*-*-* 00/{every}:00:00"
+    (d / "jadwal.conf").write_text(f"[Timer]\nOnCalendar=\nOnCalendar={when}\nRandomizedDelaySec={min(30, every * 5)}m\n")
+    os.chmod(d, 0o755)
+    os.chmod(d / "jadwal.conf", 0o644)
+
+
 def cmd_setup(a):
     if (CONF / "agent.json").exists():
         die("agent sudah pernah disiapkan")
@@ -54,6 +64,9 @@ def cmd_setup(a):
         if e.get("engine", "postgres") != "postgres":
             die("file pendaftaran ini untuk SQL Server; pakai rap-agent.exe di Windows")
         cfg = {k: e[k] for k in ("client", "tables", *REMOTE)} | {"dsn": a.dsn, "files_dir": str(files)}
+        every = a.every_hours or int(e.get("every_hours", 24))
+        if not 1 <= every <= 24:
+            die("--every-hours harus 1 sampai 24")
         canary, content, cert = files / Path(e["canary"]["name"]).name, e["canary"]["content"], e["cacert"]
     except (OSError, ValueError, KeyError) as x:
         die(f"file pendaftaran tidak bisa dibaca: {x!r}")
@@ -74,7 +87,12 @@ def cmd_setup(a):
     if os.geteuid() == 0:
         os.chown(canary, st.st_uid, st.st_gid)
     write_json(CONF / "agent.json", cfg)
+    if os.geteuid() == 0 and Path("/run/systemd/system").is_dir():
+        schedule(every)
+        subprocess.run(["systemctl", "daemon-reload"], check=True)
+        subprocess.run(["systemctl", "restart", "rap-agent.timer"], check=True)
     print(f"Agent {cfg['client']} siap. File umpan: {canary} (jangan diubah atau dihapus).\n"
+          f"Backup otomatis: {'tiap malam sekitar 01.00' if every == 24 else f'tiap {every} jam'}.\n"
           "Coba sekarang: sudo rap-agent backup")
 
 
@@ -132,6 +150,7 @@ def main():
     c.add_argument("--enroll", required=True, help="file dari rap-server add-client")
     c.add_argument("--dsn", required=True, help='contoh: "host=127.0.0.1 user=backup dbname=toko"')
     c.add_argument("--files", required=True, help="folder yang dicadangkan")
+    c.add_argument("--every-hours", type=int, help="jarak antar backup, 1 sampai 24 (bawaan: ditentukan server)")
     s.add_parser("backup", help="jalankan backup sekarang")
     c = s.add_parser("restore", help="kembalikan backup ke folder dan database baru; tanpa ID: daftar backup")
     c.add_argument("snapshot", nargs="?", metavar="ID", help="ID titik pulih bersih")

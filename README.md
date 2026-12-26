@@ -34,6 +34,9 @@ Hubungkan ke server:
 
 Agent membutuhkan ruang kosong sebesar data yang dicadangkan.
 
+**Jadwal ditentukan di server**, bawaannya tiap jam. Untuk server kecil atau database besar, pakai jarak lebih longgar,
+misalnya `add-client ... --every-hours 6`. Tiap backup baru ikut diuji pulih, jadi jarak ini juga menentukan beban server.
+
 **Versi PostgreSQL di server RAP harus sama atau lebih baru dari milik klien.** Ubuntu 24.04 membawa versi 16, sedangkan
 Debian 13 membawa versi 17. Bila klien lebih baru, pasang versinya di server RAP dari repositori resmi PostgreSQL:
 
@@ -57,12 +60,12 @@ Edisi `Developer` hanya boleh untuk pengembangan dan uji. Untuk layanan berbayar
 
 **Di Windows Server**, buka PowerShell sebagai Administrator dengan akun yang menjadi sysadmin SQL Server:
 
-    .\rap-agent-0.9.1.exe setup --enroll toko-b.enroll --files D:\Data --database Toko   # tambah --every-hours 1 untuk backup tiap jam
+    .\rap-agent-0.9.1.exe setup --enroll toko-b.enroll --files D:\Data --database Toko
     & "C:\Program Files\RAP Agent\rap-agent.exe" backup
     del toko-b.enroll
 
 Untuk instance bernama, tambahkan `--instance SQLEXPRESS`. `setup` memasang program, memberi akun SYSTEM hak baca dan
-backup hanya untuk database itu, menaruh file umpan, dan membuat jadwal harian sekitar 01.00 di Task Scheduler.
+backup hanya untuk database itu, menaruh file umpan, dan membuat jadwal di Task Scheduler sesuai `--every-hours`.
 
 - Backup dibuat dengan `COPY_ONLY`, jadi tidak mengganggu rangkaian backup lain milik klien.
 - Agent membutuhkan ruang kosong di drive C sebesar database ditambah file yang dicadangkan.
@@ -231,8 +234,8 @@ Lalu pasang. Perintah ini mengirim pesan tes dan hanya menyimpan pengaturan bila
 - **Telegram:** buat bot lewat @BotFather, kirim pesan apa saja ke bot itu, lalu jalankan `notify-setup` tanpa baris
   `telegram_chat`. Perintahnya menampilkan ID chat yang harus diisi.
 - **Email:** selalu terenkripsi (port 465, atau STARTTLS di port lain). Gmail dan Outlook memerlukan sandi aplikasi.
-- Masalah diperiksa tiap 5 menit. Tanda ransomware baru diketahui setelah backup diuji pulih, jadi peringatannya
-  menyusul backup malam, bukan saat serangan terjadi.
+- Masalah diperiksa tiap 5 menit. Tanda ransomware baru diketahui setelah backup diuji pulih (paling lama sekitar
+  satu jam setelah backup), bukan saat serangan terjadi.
 - Tiap masalah dikirim sekali, diingatkan sekali sehari, lalu dikabari saat selesai.
 - **Jika lebih dari seminggu tidak ada pesan sama sekali, periksa server.** RAP mengirim kabar mingguan saat semuanya
   sehat; server yang mati total tidak bisa memberi tahu Anda.
@@ -249,7 +252,7 @@ Lalu pasang. Perintah ini mengirim pesan tes dan hanya menyimpan pengaturan bila
 | `sudo rap-server report toko-a --out laporan.html` | Ekspor laporan bukti (tambahkan `--lang en` untuk bahasa Inggris) |
 | `sudo rap-server renew-client toko-a --out FILE` | Pendaftaran baru untuk mesin pengganti atau sandi agent yang bocor |
 | `sudo rap-agent restore` | Daftar backup, dan pemulihan bila diberi ID |
-| `sudo rap-agent status` | Hasil backup terakhir (otomatis tiap malam sekitar 01.00) |
+| `sudo rap-agent status` | Hasil backup terakhir |
 
 Pemeriksaan bisnis (kueri SQL dan hasil yang diharapkan) ditambahkan di bagian `checks` pada
 `/var/lib/rap/clients/NAMA.json`:
@@ -258,6 +261,8 @@ Pemeriksaan bisnis (kueri SQL dan hasil yang diharapkan) ditambahkan di bagian `
 
 ## Batas yang diketahui
 
+- Deteksi ransomware memeriksa file, bukan isi database. File besar hanya diintip di beberapa titik, jadi enkripsi yang
+  sangat jarang bisa lolos, begitu juga enkripsi yang menyentuh satu-dua file teks sekaligus setelah 64 KB pertama.
 - Pemulihan klien selalu mengembalikan seluruh backup, belum bisa memilih satu file atau satu tabel.
 - Uji dua mesin memakai VM di satu komputer, belum lewat internet.
 - Baru dashboard dan laporan bukti yang berbahasa Inggris. Perintah, notifikasi, dan panduan ini masih berbahasa Indonesia.

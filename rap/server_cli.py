@@ -94,6 +94,8 @@ def cmd_add_client(a):
     tables = [t for t in a.tables.split(",") if t]
     if not tables:
         die("--tables wajib berisi minimal satu tabel")
+    if not 1 <= a.every_hours <= 24:
+        die("--every-hours harus 1 sampai 24")
     if a.engine == "mssql" and not cfg.get("mssql_pid"):
         die("lab SQL Server belum disiapkan; lihat: rap-server mssql-setup --help")
     password, key = secrets.token_hex(24), secrets.token_hex(32)
@@ -101,9 +103,10 @@ def cmd_add_client(a):
         f"Pegawai {secrets.token_hex(3)},Staf,{5_000_000 + secrets.randbelow(9_000_000)}\n" for _ in range(60))
     restic(STATE / "repos" / a.name, key, "init")
     c = {
-        "key": key, "max_age_hours": a.max_age_hours, "policy": {
+        "key": key, "every_hours": a.every_hours, "policy": {
             "engine": a.engine, "tables": tables, "rto_seconds": a.rto, "timeout": 3600, "checks": [],
-            "canaries": {f"files/{CANARY}": hashlib.sha256(canary.encode()).hexdigest()}}}
+            "canaries": {f"files/{CANARY}": hashlib.sha256(canary.encode()).hexdigest()}},
+        "max_age_hours": a.max_age_hours or a.every_hours + 2}  # dua jam: satu backup boleh terlewat sebelum alarm
     write_json(STATE / "clients" / f"{a.name}.json", c)
     add_login(a.name, password)
     write_enrollment(cfg, a, c, password, canary)
@@ -138,7 +141,7 @@ def cmd_renew_client(a):
 def write_enrollment(cfg, a, c, password, canary):
     json.dump({"version": 1, "engine": c["policy"].get("engine", "postgres"), "client": a.name, "repo": f"rest:{base_url(cfg)}{a.name}/",
                "user": a.name, "password": password, "key": c["key"], "cacert": (STATE / "tls.crt").read_text(),
-               "tables": c["policy"]["tables"], "canary": {"name": CANARY, "content": canary}}, a.out_file, indent=1)
+               "every_hours": c.get("every_hours", 24), "tables": c["policy"]["tables"], "canary": {"name": CANARY, "content": canary}}, a.out_file, indent=1)
     a.out_file.close()
 
 
@@ -572,7 +575,8 @@ def main():
     c.add_argument("--tables", required=True, help="tabel wajib, dipisah koma")
     c.add_argument("--engine", choices=("postgres", "mssql"), default="postgres", help="database klien; mssql untuk agent Windows")
     c.add_argument("--rto", type=int, default=3600, help="target waktu pulih (detik)")
-    c.add_argument("--max-age-hours", type=int, default=26, help="batas usia backup sebelum dianggap terlambat")
+    c.add_argument("--every-hours", type=int, default=1, help="jarak antar backup dalam jam, 1 sampai 24 (bawaan: 1)")
+    c.add_argument("--max-age-hours", type=int, help="batas usia backup sebelum dianggap terlambat (bawaan: jarak backup + 2)")
     c.add_argument("--out", required=True, help="file pendaftaran untuk agent")
     c = s.add_parser("mssql-setup", help="siapkan lab SQL Server untuk klien Windows")
     c.add_argument("--edition", required=True, help="Developer (hanya uji), Express, Standard, ..., atau kunci produk")

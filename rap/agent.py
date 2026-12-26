@@ -38,7 +38,8 @@ def dump_postgres(dsn, tables, out):
     try:
         snap = ask("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SELECT pg_export_snapshot();")
         counts = {t: int(ask(f"SELECT count(*) FROM {quote_ident(t)};")) for t in tables}
-        subprocess.run(["pg_dump", "-Fc", "--no-owner", "--no-acl", f"--snapshot={snap}",
+        # Tanpa kompresi: Restic yang memadatkan, dan hanya bagian yang berubah yang dikirim serta disimpan.
+        subprocess.run(["pg_dump", "-Fc", "-Z0", "--no-owner", "--no-acl", f"--snapshot={snap}",
                         "-f", str(out), dsn], check=True)
         return counts
     finally:

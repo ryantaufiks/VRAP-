@@ -2,5 +2,5 @@
 set -e
 [ -d /run/systemd/system ] && systemctl daemon-reload || true
 if [ "$1" = purge ]; then
-  rm -rf /etc/rap-agent /var/lib/rap-agent   # hanya kredensial dan status lokal
+  rm -rf /etc/rap-agent /var/lib/rap-agent /etc/systemd/system/rap-agent.timer.d   # hanya kredensial dan status lokal
 fi

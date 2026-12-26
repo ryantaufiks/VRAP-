@@ -14,18 +14,38 @@ MSSQL_INNER = _ROOT / (".tools/bin" if _DEV else "bin") / "rap-mssql"
 MSSQL_STUB = _ROOT / (".tools/mssql-stub" if _DEV else "mssql-stub")
 MSSQL = _ROOT / ".tools/x-mssql/opt/mssql" if _DEV else Path("/opt/mssql")
 # Format yang memang berentropi tinggi, supaya tidak dianggap terenkripsi.
-COMPRESSED = {".zip", ".gz", ".jpg", ".jpeg", ".png", ".pdf", ".docx", ".xlsx", ".mp4", ".7z"}
+COMPRESSED = {".zip", ".gz", ".jpg", ".jpeg", ".png", ".pdf", ".docx", ".xlsx", ".pptx", ".mp4", ".7z"}
+# Awal file yang sah untuk format di atas. Nama yang tertukar (JPG berisi PNG) tetap sah; data acak tidak.
+MAGIC = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08", b"\x1f\x8b", b"\xff\xd8\xff", b"\x89PNG", b"GIF8", b"RIFF", b"BM",
+         b"7z\xbc\xaf\x27\x1c", b"Rar!", b"BZh", b"\xfd7zXZ", b"\x28\xb5\x2f\xfd",
+         b"\xd0\xcf\x11\xe0",  # Office lama, dan .docx/.xlsx yang diberi sandi
+         b"II*\0", b"MM\0*")
+MP4 = {b"ftyp", b"moov", b"mdat", b"free", b"skip", b"wide"}  # MP4 dan HEIC: penandanya mulai byte ke-5
+RANDOM, PLAIN = 7.5, 7.0   # entropi per byte: data acak mendekati 8, teks dan database biasa jauh di bawah 7
+SPOTS, SPOT = 8, 4096      # titik yang diintip di sepanjang file, termasuk ujungnya
+FEW = 3                    # satu-dua file yang berubah sifat masih wajar
 
 
 def quote_mssql(name):
     return ".".join("[" + p.replace("]", "]]") + "]" for p in name.split("."))
 
 
-def entropy(path):
-    with open(path, "rb") as f:
-        data = f.read(1 << 16)
+def entropy(data):
     n = len(data)
     return -sum(c / n * math.log2(c / n) for c in Counter(data).values()) if n else 0.0
+
+
+def look(path):
+    """(entropi awal file, entropi tertinggi di sepanjang file, awal file dikenal). Ransomware cepat hanya mengacak sebagian file."""
+    size = path.stat().st_size
+    with open(path, "rb") as f:
+        head = f.read(1 << 16)
+        first = peak = entropy(head)
+        if size > len(head):
+            for i in range(1, SPOTS + 1):
+                f.seek((size - SPOT) * i // SPOTS)
+                peak = max(peak, entropy(f.read(SPOT)))
+    return round(first, 2), round(peak, 2), head.startswith(MAGIC) or head[4:8] in MP4 or b"%PDF" in head[:1024]
 
 
 def inventory(root):
@@ -33,8 +53,9 @@ def inventory(root):
     inv = {}
     for p in sorted((root / "files").rglob("*")):
         if p.is_file() and not p.is_symlink():
+            first, peak, known = look(p)
             inv[str(p.relative_to(root))] = {
-                "sha256": sha256(p), "size": p.stat().st_size, "entropy": round(entropy(p), 2)}
+                "sha256": sha256(p), "size": p.stat().st_size, "entropy": first, "peak": peak, "known": known}
     return inv
 
 
@@ -45,11 +66,21 @@ def ransomware_signals(inv, baseline, canaries, max_changed=0.5):
             signals.append(f"file umpan hilang: {path}")
         elif inv[path]["sha256"] != digest:
             signals.append(f"file umpan berubah: {path}")
-    high = [p for p, i in inv.items() if i["entropy"] > 7.5 and i["size"] >= 1024
-            and Path(p).suffix.lower() not in COMPRESSED]
+    high = [p for p, i in inv.items() if i["entropy"] > RANDOM and i["size"] >= 1024
+            and (Path(p).suffix.lower() not in COMPRESSED or not i["known"])]
     if high:
         signals.append(f"{len(high)} file tampak terenkripsi, contoh: {high[0]}")
     if baseline:
+        # Titik bersih dari versi lama belum mencatat "peak"; file itu dilewati sampai ada titik bersih baru.
+        partly = [p for p in inv.keys() & baseline.keys() - set(high) if inv[p]["peak"] > RANDOM
+                  and baseline[p].get("peak", 8) < PLAIN]
+        if len(partly) >= FEW:
+            signals.append(f"{len(partly)} file mendadak berisi data acak, contoh: {min(partly)}")
+        # laporan.txt hilang dan laporan.txt.xyz atau laporan.zip muncul.
+        new = {q for p in inv.keys() - baseline.keys() for q in (str(Path(p).with_suffix("")), p.rpartition(".")[0])}
+        renamed = [p for p in baseline.keys() - inv.keys() if p in new or str(Path(p).with_suffix("")) in new]
+        if len(renamed) >= FEW and len(renamed) / len(baseline) >= .2:
+            signals.append(f"{len(renamed)} file berganti ekstensi, contoh: {min(renamed)}")
         changed = [p for p in baseline if p not in inv or inv[p]["sha256"] != baseline[p]["sha256"]]
         if len(changed) / len(baseline) > max_changed:
             signals.append(f"{len(changed)}/{len(baseline)} file berubah atau hilang sejak titik bersih terakhir")

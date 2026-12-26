@@ -35,10 +35,11 @@ type config struct {
 
 type enrollment struct {
 	config
-	Version int    `json:"version"`
-	Engine  string `json:"engine"`
-	CACert  string `json:"cacert"`
-	Canary  struct{ Name, Content string }
+	Version    int    `json:"version"`
+	Engine     string `json:"engine"`
+	CACert     string `json:"cacert"`
+	EveryHours int    `json:"every_hours"`
+	Canary     struct{ Name, Content string }
 }
 
 type lastRun struct {
@@ -109,12 +110,9 @@ func setup(args []string) error {
 	database := f.String("database", "", "database SQL Server")
 	instance := f.String("instance", "", "nama instance, misalnya SQLEXPRESS (kosong = bawaan)")
 	login := f.String("sql-login", "", "file dua baris (pengguna, sandi) bila tidak memakai login Windows")
-	every := f.Int("every-hours", 24, "jarak antar backup dalam jam, 1 sampai 24")
+	every := f.Int("every-hours", 0, "jarak antar backup dalam jam, 1 sampai 24 (bawaan: ditentukan server)")
 	if err := f.Parse(args); err != nil {
 		return err
-	}
-	if *every < 1 || *every > 24 {
-		return errors.New("--every-hours harus 1 sampai 24")
 	}
 	if *enroll == "" || *files == "" || *database == "" || f.NArg() > 0 {
 		return errors.New("--enroll, --files, dan --database wajib diisi")
@@ -128,6 +126,15 @@ func setup(args []string) error {
 	e, err := readEnrollment(*enroll)
 	if err != nil {
 		return err
+	}
+	if *every == 0 {
+		*every = e.EveryHours
+	}
+	if *every == 0 { // file pendaftaran dari server lama
+		*every = 24
+	}
+	if *every < 1 || *every > 24 {
+		return errors.New("--every-hours harus 1 sampai 24")
 	}
 	c := e.config
 	if c.FilesDir, err = filepath.Abs(*files); err != nil {

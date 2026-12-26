@@ -145,6 +145,8 @@ MESSAGES = [(re.compile(p, re.S), en) for p, en in (
     (r"file umpan hilang: (.*)", "decoy file missing: {0}"),
     (r"file umpan berubah: (.*)", "decoy file changed: {0}"),
     (r"([\d.]+) file tampak terenkripsi, contoh: (.*)", "{0} files look encrypted, for example: {1}"),
+    (r"(\d+) file mendadak berisi data acak, contoh: (.*)", "{0} files suddenly contain random data, for example: {1}"),
+    (r"(\d+) file berganti ekstensi, contoh: (.*)", "{0} files changed extension, for example: {1}"),
     (r"(\d+/\d+) file berubah atau hilang sejak titik bersih terakhir", "{0} files changed or missing since the last clean point"),
     (r"manifest tidak valid: (.*)", "invalid manifest: {0}"),
     (r"(\d+) file tidak cocok dengan manifest, contoh: (.*)", "{0} files do not match the manifest, for example: {1}"),
