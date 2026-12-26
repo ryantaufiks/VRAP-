@@ -4,7 +4,7 @@ from pathlib import Path
 
 from vrap.agent import sha256
 from vrap.agent_cli import schedule
-from vrap.lab import inventory, ransomware_signals
+from vrap.lab import changes, inventory, ransomware_signals
 
 TEXT = "Laporan penjualan toko, baris {}\n"
 
@@ -73,6 +73,12 @@ class DetectTest(unittest.TestCase):
             Path(f"{p}.gz").write_bytes(gzip.compress(p.read_bytes()))
             p.unlink()
         self.assertEqual(self.signals(), [])
+
+    def test_count_of_changed_files(self):
+        x = lambda **k: {n: {"sha256": v} for n, v in k.items()}
+        self.assertEqual(changes(x(a=1, b=2, c=3), x(a=1, b=9, d=4)), 3)  # berubah, baru, hilang
+        self.assertEqual(changes(x(a=1), x(a=1)), 0)
+        self.assertIsNone(changes(x(a=1), None))
 
     def test_baseline_from_older_version(self):
         for i in self.base.values():

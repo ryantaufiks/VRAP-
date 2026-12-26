@@ -19,16 +19,16 @@ from .report import render, ts
 
 STALE = 300  # ringkasan diterbitkan tiap menit; lebih tua dari ini berarti penerbitnya mati
 # status: (urutan, kelas, simbol, label, penjelasan)
+# urutan kegawatan, tanda (bulat hitam, kotak merah, atau cincin), nama, penjelasan
 STATES = {
-    "GAGAL": (0, "crit", "×", "Gagal pulih", "Backup terbaru tidak pulih dengan benar. Buka rincian untuk melihat pemeriksaan yang gagal."),
-    "CURIGA": (1, "ser", "!", "Curiga ransomware", "Ada tanda ransomware di backup terbaru. Periksa server klien, dan pulihkan hanya dari titik bersih."),
-    "TERLAMBAT": (2, "warn", "!", "Terlambat", "Backup berhenti datang. Periksa agent dan koneksi di server klien."),
-    "BELUM ADA BACKUP": (3, "warn", "–", "Belum ada backup", "Agent belum pernah mengirim backup. Selesaikan pemasangan di server klien."),
-    "BELUM DIUJI": (4, "idle", "…", "Menunggu uji", "Backup terbaru sudah diterima dan menunggu uji pulih berikutnya."),
-    "LULUS": (5, "good", "✓", "Lulus uji pulih", ""),
+    "GAGAL": (0, "bad", "Gagal pulih", "Backup terbaru tidak pulih dengan benar. Buka rincian untuk melihat pemeriksaan yang gagal."),
+    "CURIGA": (1, "bad", "Curiga ransomware", "Ada tanda ransomware di backup terbaru. Periksa server klien, dan pulihkan hanya dari titik bersih."),
+    "TERLAMBAT": (2, "bad", "Terlambat", "Backup berhenti datang. Periksa agent dan koneksi di server klien."),
+    "BELUM ADA BACKUP": (3, "off", "Belum ada backup", "Agent belum pernah mengirim backup. Selesaikan pemasangan di server klien."),
+    "BELUM DIUJI": (4, "off", "Menunggu uji", "Backup terbaru sudah diterima dan menunggu uji pulih berikutnya."),
+    "LULUS": (5, "ok", "Lulus uji pulih", ""),
 }
-COPY = {"OK": ("good", "✓", "Terlindungi"), "TANPA KUNCI": ("warn", "!", "Tidak terkunci"), "TERTINGGAL": ("ser", "!", "Tertinggal"), "TIDAK ADA": ("warn", "–", "Tidak ada")}
-
+COPY = {"OK": ("ok", "Terlindungi"), "TANPA KUNCI": ("off", "Tidak terkunci"), "TERTINGGAL": ("bad", "Tertinggal"), "TIDAK ADA": ("off", "Tidak ada")}
 PLACES = {"folder": "Lokal", "server": "Server kedua", "s3": "Cloud"}
 
 CSS, JS = (Path(__file__).with_name(f"dashboard.{x}").read_text() for x in ("css", "js"))
@@ -55,34 +55,23 @@ def ago(t, now):
             else _("{n} hari lalu", n=m // 1440))
 
 
-def icon(kind, mark):
-    return f"<span class='i {kind}' aria-hidden=true>{mark}</span>"
-
-
-def badge(kind, mark, label):
-    return f"<span class=st>{icon(kind, mark)}{e(_(label))}</span>"
+def mark(kind, label):
+    return f"<span class='mark {kind}'><i></i>{label}</span>"
 
 
 def copies(c):
     """Kondisi gabungan, lalu tiap tempat salinannya."""
     places = c.get("copies") or {}
-    return badge(*COPY[c["copy"]]) + (f"<br><span class='mut small'>{', '.join(_(PLACES[k]) + (' (!)' if v == 'TERTINGGAL' else '') for k, v in places.items())}</span>" if places else "")
+    return mark(COPY[c["copy"]][0], _(COPY[c["copy"]][1])) + (f"<br><span class='mut small'>{', '.join(_(PLACES[k]) + (' (!)' if v == 'TERTINGGAL' else '') for k, v in places.items())}</span>" if places else "")
 
 
-def state_badge(state):
-    return badge(*STATES[state][1:4])
+def state_mark(state):
+    return mark(STATES[state][1], _(STATES[state][2]))
 
 
-def strip(reports):
-    """Riwayat hasil uji, lama ke baru."""
-    label = ", ".join(_(STATES[r["verdict"]][3]) for r in reports) or _("belum ada uji")
-    return (f"<span class=strip role=img aria-label='{e(label)}'>" + "".join(
-        f"<span class='i {STATES[r['verdict']][1]}' title='{e(ts(r['backup_time']))}'>{STATES[r['verdict']][2]}</span>"
-        for r in reports) + "</span>")
-
-
-def note(kind, mark, html):
-    return f"<div class=note>{icon(kind, mark)}<div>{html}</div></div>"
+def note(kind, title, text, link=""):
+    more = f"<a class=btn href='{link}'>{_('Periksa')}</a>" if link else ""
+    return f"<div class=note><div>{mark(kind, title)}<p>{text}</p></div>{more}</div>"
 
 
 def size(b):
@@ -101,97 +90,88 @@ def fresh(name, html, cls="card pad"):
 def stale_note(d, now):
     if now - d["generated"] <= STALE:
         return ""
-    return "<div class='card alarm'>" + note("crit", "×", _("<b>Data dashboard berhenti diperbarui {ago}.</b> Status di bawah mungkin "
-                                    "sudah tidak benar. Periksa layanan <code>vrap-publish</code> di server.", ago=ago(d["generated"], now))) + "</div>"
+    return "<div class='card pad inv'>" + note("bad", _("Data dashboard berhenti diperbarui {ago}.", ago=ago(d["generated"], now)),
+                                               _("Status di bawah mungkin sudah tidak benar. Periksa layanan <code>vrap-publish</code> di server.")) + "</div>"
 
 
 def actions(d, cl, now):
-    """Yang perlu ditindak, paling gawat dulu."""
-    h = []
+    """(mendesak, saran): yang mendesak tampil di kartu hitam, paling gawat dulu."""
+    now_, later = [], []
     for c in cl:
         if c["state"] in ("GAGAL", "CURIGA", "TERLAMBAT", "BELUM ADA BACKUP"):
-            kind, mark, label, why = STATES[c["state"]][1:]
+            _n, kind, label, why = STATES[c["state"]]
             clean = c["clean"]
-            h.append(note(kind, mark, f"<a href='/client/{e(c['name'])}'><b>{e(c['name'])}</b></a>: {_(label).lower()}. {_(why)}" + (
-                "<br><span class='mut small'>" + _("Titik bersih terakhir: {id}, {ago}.", id=e(clean["id"]), ago=ago(clean["backup_time"], now)) + "</span>" if clean else "")))
+            text = _(why) + (" " + _("Titik bersih terakhir: {id}, {ago}.", id=e(clean["id"]), ago=ago(clean["backup_time"], now)) if clean else "")
+            (now_ if kind == "bad" else later).append(note(kind, f"{e(c['name'])}: {_(label)}", text, f"/client/{e(c['name'])}"))
     if "disk" not in d:  # bukan pemilik: hanya kondisi kliennya sendiri
-        return h
+        return now_, later
     if d.get("notify") == "GAGAL":
-        h.append(note("crit", "×", _("<b>Notifikasi gagal terkirim.</b> Peringatan tidak sampai ke Anda. Periksa layanan <code>vrap-notify</code>.")))
+        now_.append(note("bad", _("Notifikasi gagal terkirim"), _("Peringatan tidak sampai ke Anda. Periksa layanan <code>vrap-notify</code>.")))
     free = d["disk"]["free"] / d["disk"]["total"]
     if free < .15:
-        h.append(note("crit" if free < .05 else "warn", "!", _("<b>Ruang server tersisa {pct}</b> ({gb} GB). Backup berhenti jika disk penuh.",
-                                                                            pct=f"{free:.0%}", gb=number(d["disk"]["free"] / 1e9))))
-    late = [c["name"] for c in cl if c["copy"] == "TERTINGGAL"]
-    if late:
-        h.append(note("ser", "!", _("<b>Salinan kedua tertinggal:</b> {names}. Periksa layanan <code>vrap-offsite</code>.", names=e(", ".join(late)))))
+        now_.append(note("bad", _("Ruang server tersisa {pct}", pct=f"{free:.0%}"), _("Tinggal {size}. Backup berhenti jika disk penuh.", size=size(d["disk"]["free"]))))
     for c in cl:
         if c.get("full"):
-            h.append(note("crit", "×", _("<b>{name} mencapai batas {n} GB.</b> Backup baru ditolak. Periksa pertumbuhannya, lalu naikkan dengan "
-                                         "<code>vrap-server limit</code>.", name=e(c["name"]), n=c["max_gb"])))
+            now_.append(note("bad", _("{name} mencapai batas {n} GB", name=e(c["name"]), n=c["max_gb"]),
+                             _("Backup baru ditolak. Periksa pertumbuhannya, lalu naikkan dengan <code>vrap-server limit</code>.")))
+    late = [c["name"] for c in cl if c["copy"] == "TERTINGGAL"]
+    if late:
+        now_.append(note("bad", _("Salinan kedua tertinggal"), _("{names}. Periksa layanan <code>vrap-offsite</code>.", names=e(", ".join(late)))))
     if cl and not d["offsite"]:
-        h.append(note("warn", "!", _("<b>Salinan kedua belum disiapkan.</b> Siapa pun yang menguasai server ini bisa menghapus semua backup. "
-                      "Siapkan dengan <code>vrap-server offsite-setup</code>.")))
+        later.append(note("off", _("Salinan kedua belum disiapkan"), _("Siapa pun yang menguasai server ini bisa menghapus semua backup. "
+                          "Siapkan dengan <code>vrap-server offsite-setup</code>.")))
     if any(c["copy"] == "TANPA KUNCI" for c in cl):
-        h.append(note("warn", "!", _("<b>Salinan kedua tidak terkunci.</b> Aman dari disk rusak, tetapi peretas yang menguasai server ini bisa menghapusnya.")))
+        later.append(note("off", _("Salinan kedua tidak terkunci"), _("Aman dari disk rusak, tetapi peretas yang menguasai server ini bisa menghapusnya.")))
     if cl and not d["kit_ok"]:
-        h.append(note("warn", "!", _("<b>Recovery kit belum dibuat atau sudah usang.</b> Buat ulang dengan <code>vrap-server recovery-kit</code> dan simpan di luar server.")))
+        later.append(note("off", _("Recovery kit belum dibuat atau sudah usang"), _("Buat ulang dengan <code>vrap-server recovery-kit</code> dan simpan di luar server.")))
     if cl and d.get("notify") == "TIDAK ADA":
-        h.append(note("warn", "!", _("<b>Notifikasi belum disiapkan.</b> Peringatan hanya terlihat di halaman ini. Siapkan dengan <code>vrap-server notify-setup</code>.")))
+        later.append(note("off", _("Notifikasi belum disiapkan"), _("Peringatan hanya terlihat di halaman ini. Siapkan dengan <code>vrap-server notify-setup</code>.")))
     if not cl:
-        h.append(note("idle", "–", _("Daftarkan klien pertama di server: <code>sudo vrap-server add-client NAMA --tables TABEL --out FILE</code>")))
-    return h
+        later.append(note("off", _("Daftarkan klien pertama"), _("Jalankan di server: <code>sudo vrap-server add-client NAMA --tables TABEL --out FILE</code>")))
+    return now_, later
 
 
 def tile(label, value, sub):
     return f"<div class='card pad tile'><span class='mut small'>{label}</span><b class=num>{value}</b><span class='mut small'>{sub}</span></div>"
 
 
-def tiles(d, cl, now):
-    came = sum(bool(c["last_backup"]) and now - c["last_backup"] < DAY for c in cl)
-    h = [tile(_("Backup masuk 24 jam terakhir"), _("{n} dari {total}", n=came, total=len(cl)), _("klien mengirim backup"))]
-    total = {v: sum(x[i] for x in d.get("days", {}).values()) for i, v in enumerate(VERDICTS)}
-    n = sum(total.values())
-    h.append(tile(_("Uji pulih 30 hari"), f"{local(format(math.floor(1000 * total['LULUS'] / n) / 10, '.10g'))}%" if n else "-",
-                  _("{ok} dari {n} uji lulus", ok=total["LULUS"], n=n)))
-    clean = [c for c in cl if c["clean"]]
-    old = min(clean, key=lambda c: c["clean"]["backup_time"], default=None)
-    h.append(tile(_("Titik bersih paling lama"), ago(old["clean"]["backup_time"], now) if old else "-",
-                  _("{name}, batas kehilangan data", name=e(old["name"])) if old else _("belum ada uji")))
-    slow = max((c for c in cl if c["reports"]), key=lambda c: c["reports"][-1]["rto_seconds"] / c["rto_target"], default=None)
-    v = slow and slow["reports"][-1]["rto_seconds"]
-    h.append(tile(_("Pemulihan paling dekat target"), duration(v) if slow else "-",
-                  _("{name}, {pct} dari target", name=e(slow["name"]), pct=f"{v / slow['rto_target']:.0%}") if slow else _("belum ada uji")))
-    return "".join(h)
-
-
-def days_chart(days, now):
-    """Jumlah uji per hari menurut hasilnya, 30 hari terakhir (UTC)."""
-    W, H, L, B, T = 860, 300, 40, 270, 30
+def matrix(cl, now):
+    """Satu tanda per klien per hari (UTC), 30 hari terakhir. Label tiap baris menyebut semua hari yang bermasalah, jadi tidak perlu melihat gambarnya."""
     keys = [time.strftime("%Y-%m-%d", time.gmtime(now - DAY * i)) for i in range(29, -1, -1)]
-    top = max([sum(days.get(k, (0, 0, 0))) for k in keys] + [1])
-    step = next(m * u for u in (10 ** i for i in range(9)) for m in (1, 2, 5) if top / (m * u) <= 4)
-    n = math.ceil(top / step)
-    k1 = (B - T) / (n * step)
-    s = [f"<svg class=wide viewBox='0 0 {W} {H}' role=group aria-label='{_('Hasil uji pulih per hari')}'>"]
-    for i in range(n + 1):
-        y = B - i * step * k1
-        s.append(f"<line class=grid x1={L} x2={W} y1={y:.1f} y2={y:.1f} /><text x={L - 8} y={y + 4:.1f} text-anchor=end>{number(i * step) if i * step > 99 else i * step}</text>")
-    slot = (W - L) / 30
-    for i, day in enumerate(keys):
-        x, y, counts = L + i * slot + 3, B, days.get(day, (0, 0, 0))
-        tip = ", ".join(f"{_(STATES[v][3])}: {c}" for v, c in zip(VERDICTS, counts) if c) or _("belum ada uji")
-        s.append(f"<g class=b tabindex=0><rect class=hit x={L + i * slot:.1f} y={T} width={slot:.1f} height={B - T} />")
-        parts = [(v, c) for v, c in zip(VERDICTS, counts) if c]
-        for m, (v, c) in enumerate(parts):
-            h = c * k1 - (2 if m else 0)
-            y -= 2 if m else 0
-            q, w = min(4, max(h, 0)) if m == len(parts) - 1 else 0, slot - 6
-            y -= h
-            s.append(f"<path class=v{STATES[v][1]} d='M{x:.1f} {y + h:.1f}V{y + q:.1f}q0 {-q:.1f} {q:.1f} {-q:.1f}h{w - 2 * q:.1f}q{q:.1f} 0 {q:.1f} {q:.1f}V{y + h:.1f}z'/>")
-        s.append(f"<text class=tip x={L} y=14>{day}: {e(tip)}</text></g>")
-    s.append(f"<text x={L} y={B + 20}>{keys[0]}</text><text x={W} y={B + 20} text-anchor=end>{keys[-1]}</text></svg>")
-    return "".join(s)
+    h = []
+    for c in cl:
+        g, bad, none = [], [], 0
+        for i, day in enumerate(keys):
+            n, x = c.get("days", {}).get(day), 20 * i
+            if not n or not sum(n):
+                none += 1
+                shape, tip = f"<circle class=o cx={x + 10} cy=10 r=3.5 />", _("tidak ada uji")
+            elif n[1] or n[2]:
+                tip = ", ".join(_(STATES[v][2]).lower() for v, k in zip(VERDICTS[1:], n[1:]) if k)
+                shape = f"<rect class=x x={x + 2} y=2 width=16 height=16 />"
+                bad.append(f"{day} {tip}")
+            else:
+                shape, tip = f"<circle class=fill cx={x + 10} cy=10 r=6.5 />", _("semua uji lulus")
+            g.append(f"<g><title>{e(c['name'])}, {day}: {tip}</title><rect class=hit x={x} width=20 height=20 />{shape}</g>")
+        label = _("{n} hari lulus, {none} hari tanpa uji", n=30 - len(bad) - none, none=none) + "".join(f"; {b}" for b in bad)
+        h.append(f"<div class=mx><a href='/client/{e(c['name'])}'>{e(c['name'])}</a><svg role=img aria-label='{e(c['name'])}: {e(label)}' viewBox='0 0 600 20'>{''.join(g)}</svg></div>")
+    total = [sum(c.get("days", {}).get(k, (0, 0, 0))[i] for c in cl for k in keys) for i in range(3)]
+    return (f"<h2>{_('30 hari terakhir')}</h2><p class='mut small'>{_('Satu tanda per klien per hari. {ok} dari {n} uji pulih lulus.', ok=local(f'{total[0]:,}'), n=local(f'{sum(total):,}'))}</p>"
+            + "".join(h) + f"<div class=key>{mark('ok', _('Semua lulus'))}{mark('bad', _('Curiga atau gagal'))}{mark('off', _('Tidak ada uji'))}<span class=span>{keys[0]} - {keys[-1]}</span></div>")
+
+
+def speed(cl):
+    """Waktu pulih uji terakhir dibanding targetnya, yang paling dekat target di atas."""
+    rs = sorted((c for c in cl if c["reports"]), key=lambda c: -c["reports"][-1]["rto_seconds"] / c["rto_target"])
+    h = [f"<h2>{_('Waktu pulih')}</h2><p class='mut small'>{_('Uji terakhir dibanding target')}</p>"]
+    for c in rs[:8]:
+        v = c["reports"][-1]["rto_seconds"]
+        part = v / c["rto_target"]
+        h.append(f"<div class=gauge><div><span>{e(c['name'])}</span><span class=num>{_('{v} dari {target}', v=duration(v), target=duration(c['rto_target']))}</span></div>"
+                 f"<svg viewBox='0 0 400 8' preserveAspectRatio=none aria-hidden=true><rect class=track width=400 height=8 /><rect class={'x' if part > 1 else 'fill'} width={min(400, max(4, 400 * part)):.0f} height=8 /></svg></div>")
+    if len(rs) > 8:
+        h.append(f"<p class='mut small'>{_('{n} klien lain lebih jauh dari targetnya.', n=len(rs) - 8)}</p>")
+    return "".join(h) if rs else h[0] + f"<p class=mut>{_('belum ada uji')}</p>"
 
 
 def line(points, label, show, zero=False):
@@ -202,7 +182,7 @@ def line(points, label, show, zero=False):
     x = lambda t: L + (W - 2 * L) * ((t - t0) / (t1 - t0) if t1 > t0 else .5)
     y = lambda v: B - (B - T) * ((v - lo) / (hi - lo) if hi > lo else .5)
     d = "L".join(f"{x(t):.1f} {y(v):.1f}" for t, v in points)
-    s = [f"<svg viewBox='0 0 {W} {H}' role=group aria-label='{e(label)}'><line class=grid x1={L} x2={W - L} y1={B} y2={B} />"
+    s = [f"<svg class=trend viewBox='0 0 {W} {H}' role=group aria-label='{e(label)}'><line class=grid x1={L} x2={W - L} y1={B} y2={B} />"
          + (f"<path class=ar d='M{x(t0):.1f} {B}L{d}L{x(t1):.1f} {B}z'/>" if zero else "") + f"<path class=ln d='M{d}'/>"]
     edges = [L] + [(x(a[0]) + x(b[0])) / 2 for a, b in zip(points, points[1:])] + [W - L]
     for i, (t, v) in enumerate(points):
@@ -216,34 +196,15 @@ def line(points, label, show, zero=False):
 def storage(d):
     disk, hist = d["disk"], [h for h in d.get("history", []) if h[0] > d["generated"] - 30 * DAY]
     used = disk["total"] - disk["free"]
-    h = [f"<div class=head><h2>{_('Penyimpanan server')}</h2><span class='mut small'>{_('terpakai {pct}', pct=f'{used / disk["total"]:.0%}')}</span></div>"
-         f"<div class=tile><b class=num>{_('{size} tersisa', size=size(disk['free']))}</b>"]
+    h = f"<h2>{_('Penyimpanan server')}</h2><p class='mut small'>{_('{used} dari {total} terpakai', used=size(used), total=size(disk['total']))}</p>"
     daily = list({time.gmtime(t)[:3]: (t, v) for t, v in hist}.values())
     if len(daily) < 4:
-        return "".join(h) + f"<span class='mut small'>{_('Perkiraan kapan disk penuh muncul setelah data terkumpul 4 hari.')}</span></div>"
+        return h + f"<p>{_('Perkiraan kapan disk penuh muncul setelah data terkumpul 4 hari.')}</p>"
     slope = statistics.linear_regression(*zip(*daily)).slope * DAY
     left = disk["free"] / slope if slope > 0 else math.inf
-    text = (_("Penuh dalam sekitar {n} hari, bertambah {size} per hari.", n=int(left), size=size(slope)) if left < 730
-            else _("Pemakaian stabil, belum terlihat akan penuh dalam 2 tahun."))
-    return "".join(h) + f"<span class='mut small'>{text}</span></div>" + line(daily, _("Ruang terpakai 30 hari terakhir"), size, True)
-
-
-def feed(cl, now):
-    last = sorted(((r, c) for c in cl for r in c["reports"]), key=lambda x: -x[0]["tested_at"])[:6]
-    h = [f"<div class=head><h2>{_('Uji pulih terbaru')}</h2></div>"]
-    if not last:
-        return h[0] + f"<p class=mut>{_('belum ada uji')}</p>"
-    h.append("<ul class=feed>")
-    for r, c in last:
-        x = STATES[r["verdict"]]
-        h.append(f"<li>{icon(x[1], x[2])}<div><a href='/client/{e(c['name'])}'>{e(c['name'])}</a><br><span class='mut small'>{_(x[3])}, {duration(r['rto_seconds'])}</span></div>"
-                 f"<span class='mut small'>{ago(r['tested_at'], now)}</span></li>")
-    return "".join(h) + "</ul>"
-
-
-def meter(v, target):
-    part = min(1, v / target)
-    return f"<svg class=meter viewBox='0 0 96 6' aria-hidden=true><rect class=t width=96 height=6 rx=3 /><rect class=fill width={max(3, 96 * part):.1f} height=6 rx=3 /></svg>"
+    text = (f"<p class=big><b class=dot>{int(left)}</b> <span>{_('hari sampai penuh, bertambah {size} per hari', size=size(slope))}</span></p>" if left < 730
+            else f"<p>{_('Pemakaian stabil, belum terlihat akan penuh dalam 2 tahun.')}</p>")
+    return h + text + line(daily, _("Ruang terpakai 30 hari terakhir"), size, True)
 
 
 def live_panel():
@@ -260,35 +221,30 @@ def live_panel():
 def overview(d, now, demo=False):
     cl = sorted(d["clients"], key=lambda c: (STATES[c["state"]][0], c["name"]))
     ok = sum(c["state"] == "LULUS" for c in cl)
-    title = (_("Belum ada klien terdaftar") if not cl else _("Semua {n} klien terbukti bisa dipulihkan", n=ok) if ok == len(cl)
-             else _("{ok} dari {n} klien terbukti bisa dipulihkan dari backup terbaru", ok=ok, n=len(cl)))
-    seen = [(k, v, sum(c["state"] == k for c in cl)) for k, v in STATES.items()]
-    hero = (f"<div><div class='ratio num' aria-hidden=true>{ok}<span>/{len(cl)}</span></div><h1>{title}</h1>"
-            f"<p class='mut small'>{_('Diperbarui {ago}', ago=ago(d['generated'], now))}</p></div><div><div class=fleet>"
-            + "".join(f"<a class={STATES[c['state']][1]} href='/client/{e(c['name'])}' title='{e(c['name'])}: {_(STATES[c['state']][3])}' "
-                      f"aria-label='{e(c['name'])}: {_(STATES[c['state']][3])}'><span aria-hidden=true>{STATES[c['state']][2]}</span></a>" for c in cl)
-            + "</div><div class=key>" + "".join(f"<span class=st>{icon(v[1], v[2])}{n} {_(v[3]).lower()}</span>" for k, v, n in seen if n) + "</div></div>")
-    todo = actions(d, cl, now)
-    n = len(todo)
-    h = [fresh("stale", stale_note(d, now), ""), "<div class=row>", fresh("hero", hero, "card pad hero s6"), fresh("tiles", tiles(d, cl, now), "tiles s6"), "</div><div class=row>",
-         fresh("todo", f"<div class=head><h2>{_('Perlu ditindak')}</h2><span class='mut small'>{_('{n} hal', n=n) if n else ''}</span></div>" + (
-             "".join(todo) or note("good", "✓", _("Tidak ada yang perlu ditindak sekarang."))), "card pad s12"), "</div>"]
+    rest = [c for c in cl if c["state"] != "LULUS"]
+    who = lambda x: e(", ".join(c["name"] for c in x)) if len(x) < 4 else _("{n} klien", n=len(x))
+    old, none = [c for c in rest if c["clean"]], [c for c in rest if not c["clean"]]
+    text = ((_("Titik bersih yang lebih lama masih bisa dipulihkan: {names}.", names=who(old)) + " ") if old else "") + (_("Belum punya titik bersih: {names}.", names=who(none)) if none else "")
+    hero = (f"<div class='dot huge' aria-hidden=true>{ok}/{len(cl)}</div><div><h2 class=h1><span class=sr>{_('{n} dari {total}', n=ok, total=len(cl))} </span>"
+            f"{_('klien terbukti bisa dipulihkan dari backup terbaru')}</h2>" + (f"<p class=mut>{text}</p>" if text else "") + "</div>" if cl else f"<h2 class=h1>{_('Belum ada klien terdaftar')}</h2>")
+    now_, later = actions(d, cl, now)
+    h = [f"<div class=lead><div><h1>{_('Ringkasan')}</h1>", fresh("updated", _("Diperbarui {ago}", ago=ago(d["generated"], now)), "mut"), "</div></div>",
+         fresh("stale", stale_note(d, now), ""), fresh("hero", hero, "card hero"),
+         fresh("todo", (f"<div class='card pad inv'><h2>{_('Perlu ditindak')}</h2>{''.join(now_)}</div>" if now_ else "")
+               + (f"<div class='card pad'><h2>{_('Disarankan')}</h2>{''.join(later)}</div>" if later else "")
+               + ("" if now_ or later else f"<div class='card pad'>{mark('ok', _('Tidak ada yang perlu ditindak sekarang.'))}</div>"), "")]
+    if cl:
+        h.append(fresh("days", matrix(cl, now)))
+    h += ["<div class=row>", fresh("storage", storage(d), "card pad s6") if "disk" in d else "", fresh("speed", speed(cl), f"card pad {'s6' if 'disk' in d else 's12'}") if cl else "", "</div>"]
     if "disk" in d:
-        h += ["<div class=row><div class=s8>", live_panel(), "</div>", fresh("storage", storage(d), "card pad s4"), "</div>"]
+        h.append(live_panel())
     if cl:
-        legend = "".join(badge(*STATES[v][1:4]) for v in VERDICTS)
-        h += ["<div class=row>", fresh("days", f"<div class=head><h2>{_('Hasil uji pulih per hari')}</h2><span class='mut small'>{_('30 hari terakhir')}</span></div>"
-                                       f"<div class=scroll>{days_chart(d.get('days', {}), now)}</div><div class=key>{legend}</div>", "card pad s8"),
-              fresh("feed", feed(cl, now), "card pad s4"), "</div>"]
-    if cl:
-        t = [f"<div class='head pad'><h2>{_('Klien')}</h2></div><div class=scroll><table><thead><tr>" + _(
-            "<th>Klien<th>Kondisi<th>Riwayat uji, terbaru di kanan<th>Backup terakhir<th>Waktu pulih<th>Titik pulih bersih<th>Ukuran<th>Salinan kedua") + "</tr></thead><tbody>"]
+        t = [f"<div class='head pad'><h2>{_('Klien')}</h2></div><div class=scroll role=region aria-label='{_('Klien')}' tabindex=0><table><thead><tr>" + _(
+            "<th>Klien<th>Kondisi<th>Backup terakhir<th>Titik pulih bersih<th>Ukuran<th>Salinan kedua") + "</tr></thead><tbody>"]
         for c in cl:
-            r, clean = c["reports"], c["clean"]
-            v = r[-1]["rto_seconds"] if r else 0
-            t.append(f"<tr><td><a href='/client/{e(c['name'])}'><b>{e(c['name'])}</b></a><td>{state_badge(c['state'])}<td>{strip(r[-7:])}"
+            clean = c["clean"]
+            t.append(f"<tr><th scope=row><a href='/client/{e(c['name'])}'>{e(c['name'])}</a><td>{state_mark(c['state'])}"
                      f"<td><span title='{ts(c['last_backup'])}'>{ago(c['last_backup'], now)}</span>"
-                     f"<td class=num>" + (f"{duration(v)} <span class='mut small'>{_('{pct} dari target', pct=f'{v / c["rto_target"]:.0%}')}</span>{meter(v, c['rto_target'])}" if r else "-") +
                      f"<td>{ago(clean['backup_time'], now) if clean else _('tidak ada')}<td class=num>{size(c['size']) if c.get('size') else '-'}<td>{copies(c)}</tr>")
         h.append(fresh("clients", "".join(t) + "</tbody></table></div>", "card"))
     return page(_("Ringkasan"), "".join(h), demo)
@@ -313,66 +269,90 @@ def row_trends(rs):
 
 
 def chart(reports, target):
-    """Waktu pulih per uji. Satu seri, jadi satu warna; hasil ujinya ada di keterangan dan tabel."""
-    W, H, L, B, T = 1000, 230, 52, 200, 34
-    top = max([r["rto_seconds"] for r in reports] + [.1])
-    show = top >= target / 4  # garis target yang terlalu jauh akan membuat semua batang rata
+    return columns([(r["backup_time"], r["rto_seconds"], f"{_('{n} detik', n=number(r['rto_seconds']))}, {_(STATES[r['verdict']][2]).lower()}", r["verdict"] != "LULUS") for r in reports],
+                   _("Waktu pulih tiap uji dalam detik"), target)
+
+
+def columns(items, label, target=None):
+    """Satu batang per uji: [(waktu backup, nilai, keterangan, bermasalah)]. Yang bermasalah merah, dan keterangannya menyebut hasilnya."""
+    W, H, L, B, T = 640, 236, 72, 204, 62
+    top = max([v for _t, v, _k, _b in items] + [.1])
+    show = target and top >= target / 4  # garis target yang terlalu jauh akan membuat semua batang rata
     if show:
         top = max(top, target)
     unit = 10 ** (len(str(int(top))) - 1) if top >= 1 else .1
     step = next(s * unit for s in (.25, .5, 1, 2, 2.5, 5) if top / (s * unit) <= 4)
     n = int(top / step - 1e-9) + 1
     y = lambda v: B - (B - T) * v / (n * step)
-    s = [f"<svg class=wide viewBox='0 0 {W} {H}' role=group aria-label='{_('Waktu pulih tiap uji dalam detik')}'>"]
+    s = [f"<svg class=wide viewBox='0 0 {W} {H}' role=group aria-label='{label}'>"]
     for i in range(n + 1):
         v = i * step
         s.append(f"<line class=grid x1={L} x2={W} y1={y(v):.1f} y2={y(v):.1f} /><text x={L - 8} y={y(v) + 4:.1f} text-anchor=end>"
                  f"{local(format(v, ',.10g'))}</text>")
-    slot = min(40, (W - L) / len(reports))
-    w = min(24, slot - 2)
-    for i, r in enumerate(reports):
-        x, yy = L + i * slot + (slot - w) / 2, y(r["rto_seconds"])
+    slot = min(60, (W - L) / len(items))
+    w = min(24, slot * .8)
+    for i, (t, v, tip, bad) in enumerate(items):
+        x, yy = L + i * slot + (slot - w) / 2, min(y(v), B - 2)
         q = min(4, w / 2, B - yy)
-        s.append(f"<g class=b tabindex=0><rect class=hit x={L + i * slot:.1f} y={T} width={slot:.1f} height={B - T} />"
+        s.append(f"<g class='b{' bad' if bad else ''}' tabindex=0><rect class=hit x={L + i * slot:.1f} y={T} width={slot:.1f} height={B - T} />"
                  f"<path d='M{x:.1f} {B}V{yy + q:.1f}q0 {-q:.1f} {q:.1f} {-q:.1f}h{w - 2 * q:.1f}q{q:.1f} 0 {q:.1f} {q:.1f}V{B}z'/>"
-                 f"<text class=tip x={L} y=16>{e(ts(r['backup_time']))}: {_('{n} detik', n=number(r['rto_seconds']))}, {_(STATES[r['verdict']][3]).lower()}</text></g>")
+                 f"<text class=tip x={L} y=22>{e(ts(t))}: <tspan x={L} dy=1.15em>{e(tip)}</tspan></text></g>")
     if show:
         s.append(f"<line class=ref x1={L} x2={W} y1={y(target):.1f} y2={y(target):.1f} /><text x={W} y={y(target) - 6:.1f} text-anchor=end>{_('Target {n} detik', n=number(target))}</text>")
-    s.append(f"<text x={L} y={B + 20}>{e(ts(reports[0]['backup_time'])[:10])}</text>")
-    if len(reports) > 5:
-        s.append(f"<text x={L + len(reports) * slot:.0f} y={B + 20} text-anchor=end>{e(ts(reports[-1]['backup_time'])[:10])}</text>")
+    s.append(f"<text x={L} y={B + 26}>{e(ts(items[0][0])[:10])}</text>")
+    if len(items) > 5:
+        s.append(f"<text x={L + len(items) * slot:.0f} y={B + 26} text-anchor=end>{e(ts(items[-1][0])[:10])}</text>")
     return "".join(s) + "</svg>"
+
+
+def changed(rs):
+    """File yang berubah di tiap backup. Lonjakan terlihat di sini walau belum cukup besar untuk dianggap curiga."""
+    rs = [r for r in rs if r.get("changed") is not None][-14:]
+    if len(rs) < 2:
+        return ""
+    last, usual = rs[-1], [r["changed"] for r in rs[:-1] if r["verdict"] == "LULUS"]
+    show = lambda v: local(f"{v:,}")
+    text = _("file berubah di backup {time}.", time=e(ts(last["backup_time"]))) + (
+        " " + _("Biasanya {a} sampai {b}.", a=show(min(usual)), b=show(max(usual))) if usual else "")
+    items = [(r["backup_time"], r["changed"], f"{_('{n} file berubah', n=show(r['changed']))}, {_(STATES[r['verdict']][2]).lower()}", r["verdict"] != "LULUS") for r in rs]
+    return (f"<h2>{_('File berubah, {n} backup terakhir', n=len(rs))}</h2><p class='mut small'>{_('Baru, berubah, atau hilang sejak titik bersih sebelumnya')}</p>"
+            f"<p class='big{' bad' if last['verdict'] != 'LULUS' else ''}'><b class=dot>{last['changed']}</b> <span>{text}</span></p>"
+            f"{columns(items, _('File berubah tiap backup'))}")
 
 
 def detail(d, c, now, demo=False):
     rs, clean, name = c["reports"], c["clean"], e(c["name"])
-    why = _(STATES[c["state"]][4])
+    why = _(STATES[c["state"]][3])
     if c["state"] == "TERLAMBAT" and rs and rs[-1]["verdict"] != "LULUS":
-        why += _(" Hasil uji terakhirnya juga bermasalah: {label}.", label=_(STATES[rs[-1]["verdict"]][3]).lower())
-    hero = (f"<div><h1>{name}</h1>{state_badge(c['state'])}<p>{why}</p></div><div><span class='mut small'>{_('Titik pulih bersih yang disarankan')}</span><p class='h1 num'>"
-            + (ts(clean["backup_time"]) + "</p><p class='mut small'>" + _("{ago}, ID {id}, pulih dalam {n} saat diuji", ago=ago(clean["backup_time"], now), id=e(clean["id"]),
-                                                                    n=duration(clean["rto_seconds"])) + "</p>"
-               + f"<p class=small>{_('Pulihkan di server klien:')} <code>vrap-agent restore {e(clean['id'])}</code></p>"
-               if clean else f"{_('Tidak ada')}</p><p class='mut small'>{_('Belum ada backup yang lulus uji.')}</p>") + "</div>")
+        why += _(" Hasil uji terakhirnya juga bermasalah: {label}.", label=_(STATES[rs[-1]["verdict"]][2]).lower())
+    status = (state_mark(c["state"]) + "<h2 class='h1 num'>" + (
+        _("Data bisa dipulihkan ke {time}", time=ts(clean["backup_time"])) + "</h2>" + (f"<p>{why}</p>" if why else "") + "<p class='mut small'>"
+        + _("Titik bersih {id}, {ago}, pulih dalam {n} saat diuji.", ago=ago(clean["backup_time"], now), id=e(clean["id"]), n=duration(clean["rto_seconds"]))
+        + f"</p><p class=small>{_('Pulihkan di server klien:')} <code>vrap-agent restore {e(clean['id'])}</code></p>" if clean
+        else f"{_('Belum ada titik pulih bersih')}</h2><p>{why}</p><p class='mut small'>{_('Belum ada backup yang lulus uji.')}</p>"))
     v = rs[-1]["rto_seconds"] if rs else 0
     left = c["last_backup"] + c["max_age_hours"] * 3600 - now if c["last_backup"] else 0
     facts = (tile(_("Backup terakhir"), ago(c["last_backup"], now), _("backup berikutnya paling lambat {n} jam lagi", n=int(left // 3600)) if left > 0
                   else _("batas {n} jam", n=c["max_age_hours"]))
-             + tile(_("Waktu pulih terakhir"), duration(v) if rs else "-", _("target {n}", n=duration(c["rto_target"])) + (meter(v, c["rto_target"]) if rs else ""))
+             + tile(_("Waktu pulih terakhir"), duration(v) if rs else "-", _("target {n}", n=duration(c["rto_target"])))
              + tile(_("Backup tersimpan"), local(f"{c['snapshots']:,}"), size(c["size"]) if c.get("size") else "")
-             + tile(_("Salinan kedua"), copies(c), ""))
-    h = [f"<p class=small><a href='/'>{_('Semua klien')}</a></p>", fresh("stale", stale_note(d, now), ""), "<div class=row>",
-         fresh("hero", hero, "card pad hero s6"), fresh("tiles", facts, "tiles s6"), "</div>"]
+             + f"<div class='card pad tile'><span class='mut small'>{_('Salinan kedua')}</span><div class=copy>{copies(c)}</div></div>")
+    get = f"<a class=btn href='/client/{name}/report'>{_('Unduh laporan bukti')}</a>" if rs else ""
+    h = [f"<p class=small><a href='/'>{_('Semua klien')}</a></p><div class=lead><div><h1>{name}</h1></div>{get}</div>", fresh("stale", stale_note(d, now), ""),
+         fresh("hero", status, "card pad" + (" inv" if STATES[c["state"]][1] == "bad" else "")), fresh("tiles", facts, "tiles")]
+    moved = changed(rs)
+    if moved:
+        h.append(fresh("changed", moved))
     if len(rs) > 1:
-        h.append(fresh("rto", f"<div class='card pad s12'><div class=head><h2>{_('Waktu pulih tiap uji (detik)')}</h2></div><div class=scroll>{chart(rs, c['rto_target'])}</div></div>", "row"))
+        h.append(fresh("rto", f"<h2>{_('Waktu pulih tiap uji (detik)')}</h2>{chart(rs, c['rto_target'])}"))
     h.append(fresh("rows", row_trends(rs), ""))
     if rs:
-        t = [f"<div class='head pad'><h2>{_('Riwayat uji pulih')}</h2><a class=btn href='/client/{name}/report'>{_('Unduh laporan bukti')}</a></div>"
+        t = [f"<div class='head pad'><h2>{_('Riwayat uji pulih')}</h2></div>"
              "<div class=scroll role=region aria-label='" + _('Riwayat uji pulih') + "' tabindex=0><table class=top><thead><tr>" + _("<th>Backup diterima<th>Hasil<th>Waktu pulih<th>Pemeriksaan<th>Temuan") + "</tr></thead><tbody>"]
         for r in rs[::-1]:
             found = r["problems"] + r["signals"]
             passed = sum(bool(x["ok"]) for x in r["checks"])
-            t.append(f"<tr><td class=num>{ts(r['backup_time'])}<td>{state_badge(r['verdict'])}<td class=num>{duration(r['rto_seconds'])}"
+            t.append(f"<tr><th scope=row class=num>{ts(r['backup_time'])}<td>{state_mark(r['verdict'])}<td class=num>{duration(r['rto_seconds'])}"
                      f"<td class=num>{_('{ok} dari {n} lolos', ok=passed, n=len(r['checks']))}<td class=wrap>"
                      + ("<ul>" + "".join(f"<li>{e(message(x))}</li>" for x in found) + "</ul>" if found else f"<span class=mut>{_('tidak ada')}</span>") + "</tr>")
         h.append(fresh("history", "".join(t) + "</tbody></table></div>", "card") + "<p class='mut small'>" + _("Menampilkan paling banyak 90 uji terakhir. "
@@ -447,7 +427,7 @@ def demo_data():
             t = START - (age + 24 * (len(verdicts) - 1 - i)) * 3600
             bad = v == "GAGAL"
             rs.append({"id": hashlib.sha256(f"{name}{i}".encode()).hexdigest()[:8], "client": name, "backup_time": t, "tested_at": t + 1800,
-                       "files": 1840 + 6 * i, "verdict": v, "rto_seconds": round(base * (1 + .012 * i + .07 * (i * 7 % 5)), 1), "rto_target": rto,
+                       "files": 1840 + 6 * i, "changed": 1284 if v == "CURIGA" else 6 + i * 7 % 19 if i else None, "verdict": v, "rto_seconds": round(base * (1 + .012 * i + .07 * (i * 7 % 5)), 1), "rto_target": rto,
                        "checks": [{"name": "jumlah baris orders", "expect": 41200 + 310 * i, "got": 41200 + 310 * i - 95 * bad, "ok": not bad},
                                   {"name": "jumlah baris customers", "expect": 8100 + 12 * i, "got": 8100 + 12 * i, "ok": True}],
                        "problems": [f"pemeriksaan gagal: jumlah baris orders (harap {41200 + 310 * i}, dapat {41200 + 310 * i - 95})"] if bad else [],

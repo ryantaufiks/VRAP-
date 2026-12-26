@@ -87,6 +87,11 @@ def ransomware_signals(inv, baseline, canaries, max_changed=0.5):
     return signals
 
 
+def changes(inv, baseline):
+    """Jumlah file baru, berubah, atau hilang sejak titik bersih terakhir; None bila belum ada pembandingnya."""
+    return sum(p not in inv or p not in baseline or inv[p]["sha256"] != baseline[p]["sha256"] for p in inv.keys() | baseline.keys()) if baseline else None
+
+
 def restore_in_sandbox(root, policy, timeout):
     """policy: checks, engine (postgres/mssql), dan mssql_pid (edisi yang lisensinya disetujui operator)."""
     mssql = policy.get("engine") == "mssql"
@@ -170,4 +175,4 @@ def verify(root, policy, baseline=None, transfer_seconds=0.0):
     return {"client": manifest.get("client"), "backup_time": manifest.get("created"),
             "tested_at": time.time(), "verdict": "GAGAL" if problems else "CURIGA" if signals else "LULUS",
             "rto_seconds": rto, "rto_target": policy["rto_seconds"], "steps": result["steps"],
-            "checks": result["checks"], "problems": problems, "signals": signals, "files": len(inv), "inventory": inv}
+            "checks": result["checks"], "problems": problems, "signals": signals, "files": len(inv), "changed": changes(inv, baseline) if inv else None, "inventory": inv}

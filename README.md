@@ -232,6 +232,11 @@ For access through a domain, set up an HTTPS reverse proxy (such as Caddy or ngi
 
 - Available in English and Indonesian. The link at the bottom of the menu switches the language for that browser only.
 - No button changes the backup server. Only accounts can be managed here. Client data is published every minute, and an open page updates itself.
+- The overview shows how many clients can be recovered from their latest backup, what needs action, one mark per client per day for
+  30 days, recovery time against the target, and when the server disk fills up. Black circle: all passed. Red square: suspect or
+  failed. Ring: no test that day.
+- Each client page shows how many files changed per backup, so a sudden jump is visible even when it is too small to be marked suspect.
+  Only backups tested by version 0.14 or later have this number.
 - The "Server activity now" charts (incoming data, processor, memory) refresh every 2 seconds and keep the last 5 minutes.
   They cover the whole server, not each client. "Incoming data" counts all network traffic, not only backups.
 - The forecast of when the disk fills up appears after 4 days, based on the last 30 days. Client sizes are measured hourly.

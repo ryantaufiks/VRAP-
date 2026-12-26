@@ -313,7 +313,7 @@ def summary(sizes=None):
     off, out = offsite_confs(), []
     fields = ("id", "client", "backup_time", "tested_at", "verdict", "rto_seconds", "rto_target", "problems", "signals")
     brief = lambda r: {k: r[k] for k in fields} | {
-        "files": r.get("files"), "checks": [{k: c[k] for k in ("name", "expect", "got", "ok")} for c in r["checks"]]}
+        "files": r.get("files"), "changed": r.get("changed"), "checks": [{k: c[k] for k in ("name", "expect", "got", "ok")} for c in r["checks"]]}
     metrics, days, now = load("metrics.json", {}), {}, time.time()
     sizes = sizes or metrics.get("sizes", {})
     for name in clients():

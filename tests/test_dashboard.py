@@ -114,7 +114,7 @@ class DashboardTest(unittest.TestCase):
             self.assertIn("default-src 'none'", h["Content-Security-Policy"])
             self.assertEqual(h["Cache-Control"], "no-store")
         self.assertIn("disarankan:</b> id0,", body)  # laporan tetap menyebut titik bersih yang lama
-        self.assertIn("ID id0", self.req("GET", "/client/toko", c)[2])
+        self.assertIn("Titik bersih id0", self.req("GET", "/client/toko", c)[2])
         for path in ("/client/..%2f..%2fauth.json", "/client/toko/../../auth.json", "/auth.json", "/data.json", "/client/lain"):
             self.assertEqual(self.req("GET", path, c)[0], 404, path)
         self.assertEqual(self.req("POST", "/login", body="x" * 20000)[0], 413)
@@ -122,7 +122,7 @@ class DashboardTest(unittest.TestCase):
     def test_problems_are_visible(self):
         c = self.login()[1].split(";")[0]
         body = self.req("GET", "/", c)[2]
-        self.assertIn("0 dari 1 klien", body)
+        self.assertIn("0 dari 1 </span>klien", body)
         self.assertIn("Curiga ransomware", body)
         self.assertIn("Recovery kit belum dibuat", body)
         self.assertIn("Salinan kedua tertinggal", body)
@@ -147,6 +147,30 @@ class DashboardTest(unittest.TestCase):
                 D.overview(d | {"clients": [c], "offsite": False}, now)
         self.assertIn("Belum ada klien", D.overview(d | {"clients": []}, now))
         self.assertIn("DATA CONTOH", D.overview(d, now, True))
+
+    def test_overview_charts_say_what_they_show(self):
+        """Tiap grafik harus terbaca tanpa melihat gambarnya, dan yang gawat harus tampil di kartu hitam."""
+        who = D.WHO.set(D.DEMO)
+        self.addCleanup(D.WHO.reset, who)
+        now, d = time.time(), D.demo_data()
+        day = lambda n: time.strftime("%Y-%m-%d", time.gmtime(now - 86400 * n))
+        c = d["clients"][0] | {"name": "a", "days": {day(0): [1, 1, 0], day(3): [0, 0, 2], day(5): [4, 0, 0], day(40): [9, 9, 9]}}
+        m = D.matrix([c], now)
+        self.assertIn(f"aria-label='a: 1 hari lulus, 27 hari tanpa uji; {day(3)} gagal pulih; {day(0)} curiga ransomware'", m)
+        self.assertEqual((m.count("class=x "), m.count("class=fill"), m.count("class=o ")), (2, 1, 27))
+        self.assertIn("5 dari 8 uji", m)
+        now_, later = D.actions(d | {"notify": "TIDAK ADA"}, d["clients"], now)
+        self.assertEqual([re.search("</i>(.*?):", x)[1] for x in now_], ["demo-clinic", "demo-hotel"])
+        self.assertEqual(len(later), 1)
+        self.assertNotIn("inv", D.overview(d | {"clients": [d["clients"][1]]}, now).split("<main")[1])
+        rs = d["clients"][0]["reports"]
+        h = D.changed(rs)
+        self.assertIn("big bad", h)
+        self.assertRegex(h, r"<b class=dot>1284</b>.*Biasanya \d+ sampai \d+\.")
+        self.assertEqual(h.count("class='b bad'"), 1)
+        self.assertEqual(D.changed([{k: v for k, v in r.items() if k != "changed"} for r in rs]), "")  # laporan dari versi lama
+        for v in (0, 3):  # belum pernah berubah sama sekali
+            D.changed([r | {"changed": v} for r in rs])
 
     def test_live_and_history(self):
         c = self.login()[1].split(";")[0]
@@ -174,7 +198,7 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual((len(d["history"]), d["clients"][0]["size"], sum(map(sum, d["days"].values()))), (1, 0, 96))
         now, G = time.time(), 1e9
         d = D.demo_data() | {"generated": now, "disk": {"free": 100 * G, "total": 200 * G}}
-        for grow, want in ((10 * G, "sekitar 10 hari"), (0, "stabil"), (-G, "stabil")):
+        for grow, want in ((10 * G, ">10</b>"), (0, "stabil"), (-G, "stabil")):
             self.assertIn(want, D.storage(d | {"history": [[now - 86400 * i, 100 * G - grow * i] for i in range(9, -1, -1)]}))
         self.assertIn("setelah data terkumpul", D.storage(d | {"history": []}))
         old = {k: v for k, v in d.items() if k not in ("history", "days")}  # data.json dari versi sebelum 0.9
@@ -182,7 +206,7 @@ class DashboardTest(unittest.TestCase):
         D.overview(old, now)
 
     def test_every_text_is_translated(self):
-        texts = {v for s in D.STATES.values() for v in s[3:] if v} | {v[2] for v in D.COPY.values()} | set(D.PLACES.values()) | {"LULUS", "CURIGA", "GAGAL"} | pages.TEXTS
+        texts = {v for s in D.STATES.values() for v in s[2:] if v} | {v[1] for v in D.COPY.values()} | set(D.PLACES.values()) | {"LULUS", "CURIGA", "GAGAL"} | pages.TEXTS
         for mod in (D, pages, report, notify):
             for n in ast.walk(ast.parse(Path(mod.__file__).read_text())):
                 if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "_" and isinstance(n.args[0], ast.Constant):

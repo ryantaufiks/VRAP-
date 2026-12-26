@@ -236,6 +236,11 @@ meneruskan ke `127.0.0.1:8470` dan mengirim `X-Forwarded-Proto: https`. Jangan p
 - Bawaannya bahasa Inggris. Tautan di bawah menu mengganti ke bahasa Indonesia untuk browser itu saja.
 - Tidak ada tombol yang mengubah server backup. Yang bisa diatur di sini hanya akun. Data klien diterbitkan tiap menit, dan halaman yang terbuka
   memperbarui dirinya sendiri tanpa dimuat ulang.
+- Ringkasan menampilkan berapa klien yang bisa dipulihkan dari backup terbaru, apa yang perlu ditindak, satu tanda per klien per hari
+  selama 30 hari, waktu pulih dibanding target, dan kapan disk server penuh. Bulat hitam: semua lulus. Kotak merah: curiga atau gagal.
+  Cincin: tidak ada uji hari itu.
+- Halaman tiap klien menampilkan jumlah file yang berubah per backup, jadi lonjakan mendadak terlihat walau belum cukup besar untuk
+  ditandai curiga. Angka ini hanya ada untuk backup yang diuji oleh versi 0.14 atau lebih baru.
 - Grafik "Aktivitas server sekarang" (data masuk, prosesor, memori) diperbarui tiap 2 detik dan menyimpan 5 menit terakhir.
   Angkanya untuk seluruh server, bukan per klien. "Data masuk" menghitung semua lalu lintas jaringan, tidak hanya backup.
 - Perkiraan kapan disk penuh muncul setelah 4 hari, dihitung dari laju pemakaian 30 hari terakhir. Ukuran klien dihitung tiap jam.

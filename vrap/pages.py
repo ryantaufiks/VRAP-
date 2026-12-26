@@ -247,7 +247,7 @@ def person(known, u=None, error=None, form="", new=True):
 
 
 def invite(name, code):
-    return page(_("Kode penyiapan"), f"<h1>{_('Kode penyiapan untuk {name}', name=e(name))}</h1><div class='card pad'><p class=big><code>{e(code)}</code></p>"
+    return page(_("Kode penyiapan"), f"<h1>{_('Kode penyiapan untuk {name}', name=e(name))}</h1><div class='card pad'><p class=h1><code>{e(code)}</code></p>"
                 f"<p>{_('Berikan kode ini langsung kepada orangnya, misalnya lewat telepon. Di halaman masuk, ia memilih {b}Siapkan akun{x}, lalu membuat sandinya sendiri.', b='<b>', x='</b>')}</p>"
                 f"<p>{_('Kode berlaku 24 jam, hanya sekali, dan tidak ditampilkan lagi.')}</p><p><a class='btn pri' href='/users'>{_('Selesai')}</a></p></div>")
 
