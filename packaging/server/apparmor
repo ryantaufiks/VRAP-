@@ -1,6 +1,6 @@
 # Ubuntu 24.04+ membatasi user namespace. Izin ini hanya berlaku untuk layanan uji pulih.
 abi <abi/4.0>,
 include <tunables/global>
-profile rap-lab flags=(unconfined) {
+profile vrap-lab flags=(unconfined) {
   userns,
 }

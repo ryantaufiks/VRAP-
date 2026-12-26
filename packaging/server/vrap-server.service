@@ -1,0 +1,19 @@
+[Unit]
+Description=VRAP: append-only backup server
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/vrap/server.json
+
+[Service]
+User=vrap
+ExecStart=/usr/bin/vrap-server serve
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/vrap/repos
+
+[Install]
+WantedBy=multi-user.target

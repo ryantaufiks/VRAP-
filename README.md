@@ -1,304 +1,306 @@
-# RAP: Recovery Assurance Platform
+# VRAP: Verified Recovery Automation Platform
 
-Backup terenkripsi yang tidak bisa dihapus agent, diuji pulih otomatis, dengan laporan bukti.
+English | [Bahasa Indonesia](README.id.md)
 
-**Status 0.10.0: prototipe.** Klien Linux dengan PostgreSQL. Agent Windows dengan SQL Server
-sudah diuji di satu mesin Windows Server 2022 (Server Core) dengan SQL Server 2022 Express. Jangan dipakai untuk data klien sungguhan.
+*Backups, proven to restore.*
 
-## Pasang server (Ubuntu 24.04 atau Debian 13)
+Encrypted backups that the agent cannot delete, recovery-tested automatically, with an evidence report.
 
-Sudah diuji: server utama di Ubuntu 24.04, server kedua di Debian 13, dan klien di keduanya, lewat jaringan antar dua VM.
+**Status 0.11.0: prototype.** Linux clients with PostgreSQL. The Windows agent for SQL Server was tested on one
+Windows Server 2022 (Server Core) machine with SQL Server 2022 Express, in an earlier version. Do not use it for real client data yet.
 
-    sudo apt install ./rap-server_0.10.0_amd64.deb
-    sudo rap-server init --host backup.contoh.com
-    sudo systemctl restart rap-server
-    sudo rap-server add-client toko-a --tables customers,orders --out toko-a.enroll
+## Install the server (Ubuntu 24.04 or Debian 13)
 
-Buka port TCP 8443 dari mesin klien. `toko-a.enroll` berisi kunci rahasia: kirim lewat jalur aman.
+Tested so far: main server on Ubuntu 24.04, second server on Debian 13, and clients on both, over a network between two VMs.
 
-## Pasang agent (di mesin klien)
+    sudo apt install ./vrap-server_0.11.0_amd64.deb
+    sudo vrap-server init --host backup.example.com
+    sudo systemctl restart vrap-server
+    sudo vrap-server add-client shop-a --tables customers,orders --out shop-a.enroll
 
-    sudo apt install ./rap-agent_0.10.0_amd64.deb
+Open TCP port 8443 to the client machines. `shop-a.enroll` contains secret keys: send it over a secure channel.
 
-Buat pengguna database yang hanya bisa membaca (ganti `SANDI`):
+## Install the agent (on the client machine)
 
-    sudo -u postgres psql -c "CREATE ROLE backup LOGIN PASSWORD 'SANDI'" -c "GRANT pg_read_all_data TO backup"
-    echo '127.0.0.1:5432:toko:backup:SANDI' | sudo install -m 0600 /dev/stdin /etc/rap-agent/pgpass
+    sudo apt install ./vrap-agent_0.11.0_amd64.deb
 
-Hubungkan ke server:
+Create a read-only database user (replace `PASSWORD`):
 
-    sudo rap-agent setup --enroll toko-a.enroll --files /srv/toko \
-      --dsn "host=127.0.0.1 user=backup dbname=toko"
-    sudo rap-agent backup
-    rm toko-a.enroll
+    sudo -u postgres psql -c "CREATE ROLE backup LOGIN PASSWORD 'PASSWORD'" -c "GRANT pg_read_all_data TO backup"
+    echo '127.0.0.1:5432:shop:backup:PASSWORD' | sudo install -m 0600 /dev/stdin /etc/vrap-agent/pgpass
 
-Agent membutuhkan ruang kosong sebesar data yang dicadangkan.
+Connect it to the server:
 
-**Jadwal ditentukan di server**, bawaannya tiap jam. Untuk server kecil atau database besar, pakai jarak lebih longgar,
-misalnya `add-client ... --every-hours 6`. Tiap backup baru ikut diuji pulih, jadi jarak ini juga menentukan beban server.
+    sudo vrap-agent setup --enroll shop-a.enroll --files /srv/shop \
+      --dsn "host=127.0.0.1 user=backup dbname=shop"
+    sudo vrap-agent backup
+    rm shop-a.enroll
 
-**Versi PostgreSQL di server RAP harus sama atau lebih baru dari milik klien.** Ubuntu 24.04 membawa versi 16, sedangkan
-Debian 13 membawa versi 17. Bila klien lebih baru, pasang versinya di server RAP dari repositori resmi PostgreSQL:
+The agent needs free space equal to the data being backed up.
+
+**The server sets the schedule**, hourly by default. For a small server or a large database, use a longer interval, for example
+`add-client ... --every-hours 6`. Every new backup is recovery-tested, so the interval also decides the load on the server.
+
+**PostgreSQL on the VRAP server must be the same version as the client's, or newer.** Ubuntu 24.04 ships version 16 and Debian 13
+ships version 17. If a client is newer, install its version on the VRAP server from the official PostgreSQL repository:
 
     sudo apt install postgresql-common
     sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
     sudo apt install postgresql-17
 
-RAP otomatis memakai versi terbaru yang terpasang.
+VRAP uses the newest installed version automatically.
 
-## Klien Windows dengan SQL Server
+## Windows clients with SQL Server
 
-**Di server RAP, sekali saja.** Lab memulihkan backup ke SQL Server 2022 for Linux, yang perlu dipasang terpisah
-dari [repositori Microsoft](https://learn.microsoft.com/sql/linux/sql-server-linux-setup). Layanannya tidak perlu
-dinyalakan (`sudo systemctl disable --now mssql-server`). Server butuh RAM bebas minimal 2 GB dan disk bebas sebesar
-data klien terbesar (dua kali: file `.bak` dan hasil pulihnya).
+**On the VRAP server, once.** The lab restores backups into SQL Server 2022 for Linux, installed separately from the
+[Microsoft repository](https://learn.microsoft.com/sql/linux/sql-server-linux-setup). Its service does not need to run
+(`sudo systemctl disable --now mssql-server`). The server needs at least 2 GB of free RAM and free disk space for the largest
+client twice over: the `.bak` file and the restored database.
 
-    sudo rap-server mssql-setup --edition Developer --accept-eula
-    sudo rap-server add-client toko-b --engine mssql --tables dbo.Pelanggan,dbo.Pesanan --out toko-b.enroll
+    sudo vrap-server mssql-setup --edition Developer --accept-eula
+    sudo vrap-server add-client shop-b --engine mssql --tables dbo.Customers,dbo.Orders --out shop-b.enroll
 
-Edisi `Developer` hanya boleh untuk pengembangan dan uji. Untuk layanan berbayar pakai edisi yang lisensinya sesuai.
+The `Developer` edition is only for development and testing. For a paid service, use an edition with a suitable licence.
 
-**Di Windows Server**, buka PowerShell sebagai Administrator dengan akun yang menjadi sysadmin SQL Server:
+**On Windows Server**, open PowerShell as Administrator with an account that is a SQL Server sysadmin:
 
-    .\rap-agent-0.10.0.exe setup --enroll toko-b.enroll --files D:\Data --database Toko
-    & "C:\Program Files\RAP Agent\rap-agent.exe" backup
-    del toko-b.enroll
+    .\vrap-agent-0.11.0.exe setup --enroll shop-b.enroll --files D:\Data --database Shop
+    & "C:\Program Files\VRAP Agent\vrap-agent.exe" backup
+    del shop-b.enroll
 
-Untuk instance bernama, tambahkan `--instance SQLEXPRESS`. `setup` memasang program, memberi akun SYSTEM hak baca dan
-backup hanya untuk database itu, menaruh file umpan, dan membuat jadwal di Task Scheduler sesuai `--every-hours`.
+For a named instance, add `--instance SQLEXPRESS`. `setup` installs the program, gives the SYSTEM account read and backup rights
+on that one database, places the decoy file, and creates a Task Scheduler entry that follows `--every-hours`.
 
-- Backup dibuat dengan `COPY_ONLY`, jadi tidak mengganggu rangkaian backup lain milik klien.
-- Agent membutuhkan ruang kosong di drive C sebesar database ditambah file yang dicadangkan.
-- Jumlah baris dihitung sebelum dan sesudah backup; hasil pulih harus berada di antaranya. Tabel yang banyak ditambah
-  **dan** dihapus pada saat bersamaan bisa salah dinyatakan gagal; jangan jadikan tabel seperti itu `--tables`.
-- Belum didukung: database dengan TDE, SQL Server lebih baru dari 2022, beberapa database sekaligus, Active Directory.
-- SQL Server biasanya baru menyala sekitar dua menit setelah Windows boot; backup manual sebelum itu akan gagal.
-- Belum diuji: Windows Server 2016/2019/2025, versi dengan desktop, SQL Server Standard, dan database besar.
-- File exe belum ditandatangani, jadi SmartScreen atau antivirus bisa memperingatkan.
+- Backups use `COPY_ONLY`, so they do not disturb the client's other backup chain.
+- The agent needs free space on drive C equal to the database plus the files being backed up.
+- Rows are counted before and after the backup, and the restored count must fall between the two. A table with many inserts **and**
+  deletes at the same moment can be reported as failed by mistake; do not list such tables in `--tables`.
+- Not supported yet: databases with TDE, SQL Server newer than 2022, several databases at once, Active Directory.
+- SQL Server usually starts about two minutes after Windows boots; a manual backup before that will fail.
+- Not tested yet: Windows Server 2016/2019/2025, editions with a desktop, SQL Server Standard, and large databases.
+- The exe is not signed yet, so SmartScreen or antivirus software may warn about it.
 
-## Memulihkan data klien
+## Recover a client's data
 
-Hasil pemulihan selalu masuk ke folder dan database **baru**. Data yang sudah ada tidak pernah ditimpa, jadi perintah ini aman dicoba.
+Recovered data always goes to a **new** folder and a **new** database. Existing data is never overwritten, so these commands are safe to try.
 
-**1. Bersihkan mesinnya dulu.** Setelah serangan, pasang ulang sistem operasi atau pakai mesin baru. Memulihkan ke mesin yang
-masih dikuasai penyerang tidak ada gunanya.
+**1. Clean the machine first.** After an attack, reinstall the operating system or use a new machine. There is no point in
+restoring to a machine the attacker still controls.
 
-**2. Ambil ID titik pulih bersih** dari dashboard atau `sudo rap-server status`. Jangan sekadar memilih yang terbaru.
-Backup dari mesin yang sudah dibajak bisa membawa perintah database berbahaya, jadi pakai hanya titik yang LULUS.
+**2. Get the clean recovery point ID** from the dashboard or `sudo vrap-server status`. Do not simply take the latest one.
+A backup from a compromised machine can carry harmful database commands, so only use a point marked `PASSED`.
 
-**3. Mesin pengganti saja:** buat pendaftaran baru di server RAP. Sandi agent lama langsung tidak berlaku.
+**3. Replacement machine only:** create a new enrollment on the VRAP server. The old agent password stops working immediately.
 
-    sudo rap-server renew-client toko-a --out toko-a.enroll
+    sudo vrap-server renew-client shop-a --out shop-a.enroll
 
-**4. Pulihkan di klien.** Di Linux (untuk mesin pengganti, pasang `rap-agent` dan PostgreSQL, buat pengguna databasenya, lalu
-tambahkan `--enroll toko-a.enroll`):
+**4. Restore on the client.** On Linux (for a replacement machine, install `vrap-agent` and PostgreSQL, create the database user,
+then add `--enroll shop-a.enroll`):
 
-    sudo rap-agent restore                      # daftar backup
-    sudo rap-agent restore ID --to /srv/pulih --database toko_pulih --owner PENGGUNA_APLIKASI
+    sudo vrap-agent restore                      # list backups
+    sudo vrap-agent restore ID --to /srv/restored --database shop_restored --owner APPLICATION_USER
 
-Di Windows, dari PowerShell sebagai Administrator dengan akun sysadmin SQL Server (untuk mesin pengganti, jalankan
-`.\rap-agent-0.10.0.exe` dan tambahkan `--enroll toko-b.enroll`, serta `--instance SQLEXPRESS` bila perlu):
+On Windows, from PowerShell as Administrator with a SQL Server sysadmin account (for a replacement machine, run
+`.\vrap-agent-0.11.0.exe` and add `--enroll shop-b.enroll`, plus `--instance SQLEXPRESS` if needed):
 
-    & "C:\Program Files\RAP Agent\rap-agent.exe" restore ID --to D:\Pulih --database Toko_Pulih
+    & "C:\Program Files\VRAP Agent\vrap-agent.exe" restore ID --to D:\Restored --database Shop_Restored
 
-Tiap file dicocokkan dengan catatan backup, dan jumlah baris tabel wajib dihitung ulang.
+Every file is checked against the backup record, and the rows of the required tables are counted again.
 
-**5. Periksa hasilnya, lalu arahkan aplikasi** ke database baru dan salin isi folder `files` ke tempat aplikasi.
+**5. Check the result, then point the application** to the new database and copy the contents of `files` to where the application expects them.
 
-**6. Mesin pengganti saja:** jalankan `rap-agent setup` dengan pendaftaran yang sama agar backup berjalan lagi, lalu buat ulang recovery kit.
+**6. Replacement machine only:** run `vrap-agent setup` with the same enrollment so that backups continue, then create the recovery kit again.
 
-- Folder hasil hanya bisa dibuka administrator. Di Windows, **salin** isinya, jangan dipindah, supaya izinnya mengikuti folder tujuan.
-- Linux: pemilik dan izin file ikut kembali untuk backup yang dibuat agent 0.8.0 ke atas. Windows: izin file tidak ikut.
-- Hak akses (GRANT) PostgreSQL tidak ikut; `--owner` menjadikan pengguna aplikasi pemilik semua tabel.
-- SQL Server: login ada di luar database. Di mesin pengganti, buat ulang login aplikasi dan hubungkan dengan `ALTER USER ... WITH LOGIN = ...`.
-- Butuh ruang kosong sekitar dua kali ukuran backup di Linux dan tiga kali di Windows bila database ikut dipulihkan.
+- Only administrators can open the result folder. On Windows, **copy** its contents instead of moving them, so that they take the permissions of the target folder.
+- Linux: file owners and permissions are restored. Windows: file permissions are not.
+- PostgreSQL privileges (GRANT) are not restored; `--owner` makes the application's user the owner of every table.
+- SQL Server: logins live outside the database. On a replacement machine, create the application's login again and link it with `ALTER USER ... WITH LOGIN = ...`.
+- Restoring a database as well needs free space of about twice the backup size on Linux and three times on Windows.
 
-## Salinan kedua (sangat disarankan)
+## Second copy (strongly recommended)
 
-Tanpa ini, siapa pun yang menguasai root di server RAP bisa menghapus semua backup. Pilih salah satu tempat:
+Without one, anyone who takes over root on the VRAP server can delete every backup. Choose a location:
 
-| Tempat | Tahan peretas yang menguasai server utama? | Cocok untuk |
+| Location | Survives an attacker who controls the main server? | Good for |
 |---|---|---|
-| **Server kedua milik sendiri** | Ya, menolak hapus dan timpa | Tanpa cloud, data tetap di tempat Anda |
-| **Cloud S3** (AWS, Wasabi, Backblaze B2, dan lain-lain) | Ya, terkunci selama masa simpan | Tidak punya lokasi kedua |
-| **Disk, USB, atau NAS** | **Tidak**, hanya tahan disk rusak | Perlindungan dasar atau tambahan |
+| **Your own second server** | Yes, it refuses deletes and overwrites | No cloud, data stays on your premises |
+| **S3 cloud** (AWS, Wasabi, Backblaze B2 and others) | Yes, locked for the retention period | No second site |
+| **Disk, USB drive or NAS** | **No**, only survives disk failure | Basic or extra protection |
 
-Setelah memilih, jalankan `sudo systemctl start rap-offsite`, lalu `sudo rap-server recovery-kit --out rap-kit.json`.
-Salinan berjalan otomatis tiap 30 menit.
+After choosing, run `sudo systemctl start vrap-offsite`, then `sudo vrap-server recovery-kit --out vrap-kit.json`.
+Copies run automatically every 30 minutes.
 
-**Lokal dan cloud sekaligus:** jalankan `offsite-setup` sekali untuk tiap jenis, paling banyak satu tempat per jenis. Disk
-lokal mempercepat pemulihan, cloud atau server kedua melindungi bila kantornya hilang atau servernya dibajak. Masalah di
-satu tempat tidak menghentikan yang lain. Untuk berhenti: `sudo rap-server offsite-remove folder` (atau `s3`, `server`).
+**Local and cloud together:** run `offsite-setup` once per kind, with at most one location of each kind. A local disk speeds up
+recovery, while the cloud or a second server protects you if the office is lost or the server is compromised. A problem at one
+location does not stop the others. To stop one: `sudo vrap-server offsite-remove folder` (or `s3`, `server`).
 
-**Simpan `rap-kit.json` di luar server.** Tanpa kit, salinan kedua tidak bisa dibuka. Buat ulang tiap ada klien baru.
+**Keep `vrap-kit.json` off the server.** Without the kit, the second copy cannot be opened. Create it again whenever you add a client.
 
-### Server kedua milik sendiri
+### Your own second server
 
-Pasang `rap-server` di mesin lain, sebaiknya di lokasi lain. Di **server kedua**:
+Install `vrap-server` on another machine, ideally at another site. On the **second server**:
 
-    sudo rap-server init --host cadangan.contoh.com
-    sudo systemctl restart rap-server
-    sudo rap-server accept-copies utama --out salinan.enroll
+    sudo vrap-server init --host standby.example.com
+    sudo systemctl restart vrap-server
+    sudo vrap-server accept-copies main --out copies.enroll
 
-Pindahkan `salinan.enroll` ke **server utama** lewat jalur aman, lalu di sana:
+Move `copies.enroll` to the **main server** over a secure channel, then run there:
 
-    sudo rap-server offsite-setup --server salinan.enroll
-    shred -u salinan.enroll
+    sudo vrap-server offsite-setup --server copies.enroll
+    shred -u copies.enroll
 
-- **Gunakan sandi admin dan kunci SSH yang berbeda** di kedua server. Peretas yang bisa masuk ke keduanya bisa menghapus semuanya.
-- Peretas di server utama masih bisa memenuhi disk server kedua. Batasi dengan `init --max-size-gb`.
-- Belum ada penghapusan otomatis salinan lama di server kedua, dan batas per klien tidak berlaku untuk akun salinan.
+- **Use different admin passwords and SSH keys** on the two servers. An attacker who can enter both can delete everything.
+- An attacker on the main server can still fill the second server's disk. Limit that with `init --max-size-gb`.
+- Old copies on the second server are not removed automatically yet, and per-client limits do not apply to the copy account.
 
-### Disk, USB, atau NAS
+### Disk, USB drive or NAS
 
-Pasang (mount) disknya, misalnya di `/mnt/cadangan`, dan pastikan terpasang lagi setelah reboot (`/etc/fstab`). Lalu:
+Mount the disk, for example at `/mnt/backup`, and make sure it is mounted again after a reboot (`/etc/fstab`). Then:
 
-    sudo chown rap: /mnt/cadangan
-    sudo rap-server offsite-setup --folder /mnt/cadangan
+    sudo chown vrap: /mnt/backup
+    sudo vrap-server offsite-setup --folder /mnt/backup
 
-Folder di bawah `/home` tidak bisa dipakai. Jika disk terlepas, penyalinan berhenti dengan pesan, bukan menulis ke disk
-utama. Bila NAS punya fitur snapshot, aktifkan di sana supaya salinan yang terhapus masih bisa dikembalikan.
+Folders under `/home` cannot be used. If the disk is disconnected, copying stops with a message instead of writing to the main
+disk. If your NAS supports snapshots, turn them on there so that deleted copies can still be recovered.
 
-### Cloud S3
+### S3 cloud
 
-1. Di **akun cloud terpisah**, buat bucket baru dengan **Object Lock aktif**, di negara yang sama dengan data klien
-   (di AWS: Jakarta `ap-southeast-3`, Singapura `ap-southeast-1`). Penyedianya harus mendukung mode *compliance*.
-2. Buat pengguna khusus dengan izin berikut saja, tanpa izin hapus:
+1. In a **separate cloud account**, create a new bucket with **Object Lock enabled**, in the same country as the client's data
+   (on AWS: Singapore `ap-southeast-1`, Jakarta `ap-southeast-3`). The provider must support *compliance* mode.
+2. Create a dedicated user with only these permissions, and no delete permission:
    `s3:PutObject`, `s3:PutObjectRetention`, `s3:GetObject`, `s3:GetObjectVersion`, `s3:ListBucketVersions`,
    `s3:GetBucketObjectLockConfiguration`.
-3. Simpan kuncinya di file `s3.txt` (dua baris: `access_key=...` dan `secret_key=...`), lalu:
+3. Save its keys in a file named `s3.txt` (two lines: `access_key=...` and `secret_key=...`), then:
 
-       sudo rap-server offsite-setup --endpoint https://s3.ap-southeast-3.amazonaws.com \
-         --region ap-southeast-3 --bucket NAMA_BUCKET --credentials s3.txt --retain-days 30
+       sudo vrap-server offsite-setup --endpoint https://s3.ap-southeast-1.amazonaws.com \
+         --region ap-southeast-1 --bucket BUCKET_NAME --credentials s3.txt --retain-days 30
        shred -u s3.txt
 
-- **Masa kunci tidak bisa dibatalkan**, termasuk oleh Anda. Biaya penyimpanan dan permintaan hapus data pribadi
-  (UU PDP/PDPA) harus diperhitungkan sebelum memilih `--retain-days`. Kunci diperpanjang selama server hidup.
-- Setelah server mati, waktu untuk memulihkan minimal setengah dari `--retain-days`.
+- **The lock period cannot be undone**, not even by you. Consider storage costs and personal data deletion requests
+  (Singapore PDPA, Indonesia UU PDP) before choosing `--retain-days`. Locks are extended for as long as the server is running.
+- After the server is lost, you have at least half of `--retain-days` to recover.
 
-Untuk S3 dan server kedua, `offsite-setup` membuktikan perlindungannya: ia mengirim file uji dan memastikan file itu
-tidak bisa dihapus. Penyimpanan yang gagal ujian ini ditolak.
+For S3 and a second server, `offsite-setup` proves the protection: it sends a test file and confirms that the file cannot be
+deleted. Storage that fails this test is rejected.
 
-### Membangun ulang server yang hilang
+### Rebuild a lost server
 
-Pasang `rap-server` di mesin baru, arahkan nama domain lama ke sana, lalu:
+Install `vrap-server` on a new machine, point the old domain name to it, then:
 
-    sudo rap-server offsite-restore --kit rap-kit.json      # tambah --from folder untuk memakai disk lokal
-    sudo systemctl restart rap-server
-    sudo systemctl start rap-verify
+    sudo vrap-server offsite-restore --kit vrap-kit.json      # add --from folder to use the local disk
+    sudo systemctl restart vrap-server
+    sudo systemctl start vrap-verify
 
-Agent tersambung kembali tanpa didaftarkan ulang. Bila server lama dibobol, ganti kunci penyimpanan kedua dan daftarkan ulang klien.
+Agents reconnect without a new enrollment. If the old server was compromised, replace the second storage keys and enroll the clients again.
 
-## Batas penyimpanan dan lama simpan
+## Storage limits and retention
 
-Tiap klien punya batas 20 GB, diubah dengan `add-client --max-gb` atau `limit`. Klien yang melewatinya ditolak (paling
-lambat satu menit kemudian) dan Anda diberi tahu, sehingga satu mesin yang dibajak tidak bisa menghentikan backup klien lain.
-Selama ditolak, klien itu juga tidak bisa memulihkan; naikkan dulu batasnya.
+Each client has a 20 GB limit, changed with `add-client --max-gb` or `limit`. A client that passes it is refused within about a
+minute and you are alerted, so one compromised machine cannot stop the other clients' backups. While refused, that client cannot
+restore either; raise its limit first.
 
-    sudo rap-server limit toko-a                              # lihat
-    sudo rap-server limit toko-a --max-gb 50 --keep 2,30,365  # ubah
-    sudo rap-server prune --dry-run                           # apa yang akan dibuang
+    sudo vrap-server limit shop-a                              # show
+    sudo vrap-server limit shop-a --max-gb 50 --keep 2,30,365  # change
+    sudo vrap-server prune --dry-run                           # what would be removed
 
-Tiap hari sekitar 04.40 backup lama dibuang: semua disimpan 2 hari, lalu satu per hari sampai 30 hari, lalu satu per bulan
-sampai 365 hari. Yang mewakili satu hari atau bulan selalu yang LULUS. **Bila backup terbaru tidak LULUS, tidak ada yang
-dibuang.** Penghapusan hanya bisa dilakukan server; agent tetap tidak bisa. Salinan di disk ikut dirapikan, sedangkan salinan di
-S3 dan server kedua tidak: di S3, pasang aturan lifecycle yang menghapus objek setelah masa kuncinya habis.
+Old backups are removed every day around 04:40: all are kept for 2 days, then one per day up to 30 days, then one per month up to
+365 days. The one kept for a day or month is always one that passed its test. **If the latest backup has not passed, nothing is
+removed.** Only the server can remove backups; agents still cannot. Copies on a disk are tidied as well, but copies on S3 and on a
+second server are not: on S3, add a lifecycle rule that deletes objects after their lock expires.
 
-## Server kecil (laptop atau mini PC)
+## Small servers (a laptop or mini PC)
 
-- Setelah listrik padam jamnya sering salah. Layanan menunggu jam tersinkron sebelum menerima backup.
-- Uji pulih dan pembuangan berjalan dengan prioritas terendah. Untuk membatasinya lagi, misalnya ke satu inti:
-  `sudo systemctl set-property rap-verify.service CPUQuota=100% MemoryMax=2G`
-- Pakai `--every-hours 6` dan jangan pasang lab SQL Server bila RAM di bawah 8 GB.
+- After a power cut, the clock is often wrong. The service waits for the time to synchronise before accepting backups.
+- Recovery tests and pruning run at the lowest priority. To limit them further, for example to one core:
+  `sudo systemctl set-property vrap-verify.service CPUQuota=100% MemoryMax=2G`
+- Use `--every-hours 6`, and do not install the SQL Server lab with less than 8 GB of RAM.
 
-## Dashboard web
+## Web dashboard
 
-    sudo rap-server dashboard-password      # tampil sekali, simpan
-    sudo systemctl start rap-publish rap-dashboard
+    sudo vrap-server dashboard-password      # shown once, save it
+    sudo systemctl start vrap-publish vrap-dashboard
 
-Dashboard hanya bisa dibuka dari server itu sendiri (`127.0.0.1:8470`). Dari laptop Anda, pakai terowongan SSH
-lalu buka http://127.0.0.1:8470:
+The dashboard can only be opened from the server itself (`127.0.0.1:8470`). From your laptop, use an SSH tunnel and then open
+http://127.0.0.1:8470:
 
-    ssh -L 8470:127.0.0.1:8470 pengguna@backup.contoh.com
+    ssh -L 8470:127.0.0.1:8470 user@backup.example.com
 
-Untuk akses lewat domain, pasang reverse proxy HTTPS (misalnya Caddy atau nginx) di server yang sama yang
-meneruskan ke `127.0.0.1:8470` dan mengirim `X-Forwarded-Proto: https`. Jangan pernah membukanya lewat HTTP biasa.
+For access through a domain, set up an HTTPS reverse proxy (such as Caddy or nginx) on the same server that forwards to
+`127.0.0.1:8470` and sends `X-Forwarded-Proto: https`. Never expose it over plain HTTP.
 
-- Tersedia dalam bahasa Indonesia dan Inggris. Tombol di kanan atas mengganti bahasa untuk browser itu saja.
-- Hanya baca: tidak ada tombol yang mengubah server. Data klien diterbitkan tiap menit, dan halaman yang terbuka
-  memperbarui dirinya sendiri tanpa dimuat ulang.
-- Grafik "Aktivitas server sekarang" (data masuk, prosesor, memori) diperbarui tiap 2 detik dan menyimpan 5 menit terakhir.
-  Angkanya untuk seluruh server, bukan per klien. "Data masuk" menghitung semua lalu lintas jaringan, tidak hanya backup.
-- Perkiraan kapan disk penuh muncul setelah 4 hari, dihitung dari laju pemakaian 30 hari terakhir. Ukuran klien dihitung tiap jam.
-- Berjalan sebagai pengguna `rap-web`, yang tidak bisa membaca kunci maupun backup.
-- Satu sandi untuk operator; belum ada akun per klien. Jangan beri sandi ini ke klien.
-- Membuat sandi baru langsung mengeluarkan semua sesi. Sandi tidak ikut recovery kit.
+- Available in English and Indonesian. The button at the top right switches the language for that browser only.
+- Read only: no button changes the server. Client data is published every minute, and an open page updates itself.
+- The "Server activity now" charts (incoming data, processor, memory) refresh every 2 seconds and keep the last 5 minutes.
+  They cover the whole server, not each client. "Incoming data" counts all network traffic, not only backups.
+- The forecast of when the disk fills up appears after 4 days, based on the last 30 days. Client sizes are measured hourly.
+- It runs as the user `vrap-web`, which cannot read keys or backups.
+- One password for the operator; there are no per-client accounts yet. Do not give this password to clients.
+- Creating a new password signs out every session. The password is not part of the recovery kit.
 
-Demo dengan data contoh, tanpa memasang apa pun di server: `./demo.sh`, atau `rap-server dashboard --demo`. Untuk demo yang
-langsung berbahasa Inggris: `./demo.sh --lang en`.
+Demo with sample data, without installing anything: `./demo.sh`, or `vrap-server dashboard --demo`.
 
-## Notifikasi email dan Telegram
+## Email and Telegram alerts
 
-Tulis pengaturan di sebuah file, misalnya `notif.txt` (isi salah satu atau keduanya):
+Write the settings to a file, for example `alerts.txt` (fill in one or both):
 
-    smtp_host=smtp.contoh.com
+    smtp_host=smtp.example.com
     smtp_port=587
-    smtp_user=rap@contoh.com
-    smtp_password=SANDI_APLIKASI
-    mail_from=rap@contoh.com
-    mail_to=anda@contoh.com, rekan@contoh.com
-    telegram_token=TOKEN_DARI_BOTFATHER
-    telegram_chat=ID_CHAT
+    smtp_user=vrap@example.com
+    smtp_password=APP_PASSWORD
+    mail_from=vrap@example.com
+    mail_to=you@example.com, colleague@example.com
+    telegram_token=TOKEN_FROM_BOTFATHER
+    telegram_chat=CHAT_ID
 
-Lalu pasang. Perintah ini mengirim pesan tes dan hanya menyimpan pengaturan bila semuanya terkirim:
+Then install it. This command sends a test message, and only saves the settings if everything was sent:
 
-    chmod 600 notif.txt
-    sudo rap-server notify-setup --config notif.txt
-    rm notif.txt
+    chmod 600 alerts.txt
+    sudo vrap-server notify-setup --config alerts.txt
+    rm alerts.txt
 
-- **Telegram:** buat bot lewat @BotFather, kirim pesan apa saja ke bot itu, lalu jalankan `notify-setup` tanpa baris
-  `telegram_chat`. Perintahnya menampilkan ID chat yang harus diisi.
-- **Email:** selalu terenkripsi (port 465, atau STARTTLS di port lain). Gmail dan Outlook memerlukan sandi aplikasi.
-- Masalah diperiksa tiap 5 menit. Tanda ransomware baru diketahui setelah backup diuji pulih (paling lama sekitar
-  satu jam setelah backup), bukan saat serangan terjadi.
-- Tiap masalah dikirim sekali, diingatkan sekali sehari, lalu dikabari saat selesai.
-- **Jika lebih dari seminggu tidak ada pesan sama sekali, periksa server.** RAP mengirim kabar mingguan saat semuanya
-  sehat; server yang mati total tidak bisa memberi tahu Anda.
-- Pesan memuat nama klien dan kondisinya, tanpa nama file atau isi data. Telegram dan penyedia email bisa membacanya.
-- Buat ulang recovery kit setelah mengubah pengaturan ini.
+- **Telegram:** create a bot with @BotFather, send the bot any message, then run `notify-setup` without the `telegram_chat`
+  line. The command shows the chat ID to fill in.
+- **Email:** always encrypted (port 465, or STARTTLS on other ports). Gmail and Outlook need an app password.
+- Add `language=id` for alerts in Indonesian.
+- Problems are checked every 5 minutes. Signs of ransomware are only known after a backup has been recovery-tested (within about an
+  hour of the backup), not at the moment of the attack.
+- Each problem is sent once, repeated once a day, and followed by a message when it is resolved.
+- **If you receive nothing at all for more than a week, check the server.** VRAP sends a weekly update when all is well; a server
+  that is completely down cannot tell you.
+- Messages contain client names and their condition, but no file names or data. Telegram and your email provider can read them.
+- Create the recovery kit again after changing these settings.
 
-## Pemakaian sehari-hari
+## Everyday use
 
-| Perintah | Fungsi |
+| Command | Purpose |
 |---|---|
-| `sudo rap-server doctor` | Periksa kesiapan mesin server |
-| `sudo rap-server status` | Status semua klien |
-| `sudo systemctl start rap-verify` | Uji pulih sekarang (otomatis tiap jam) |
-| `sudo rap-server report toko-a --out laporan.html` | Ekspor laporan bukti (tambahkan `--lang en` untuk bahasa Inggris) |
-| `sudo rap-server renew-client toko-a --out FILE` | Pendaftaran baru untuk mesin pengganti atau sandi agent yang bocor |
-| `sudo rap-agent restore` | Daftar backup, dan pemulihan bila diberi ID |
-| `sudo rap-agent status` | Hasil backup terakhir |
+| `sudo vrap-server doctor` | Check that the server machine is ready |
+| `sudo vrap-server status` | Status of every client |
+| `sudo systemctl start vrap-verify` | Run recovery tests now (runs hourly) |
+| `sudo vrap-server report shop-a --out report.html` | Export the evidence report (add `--lang id` for Indonesian) |
+| `sudo vrap-server renew-client shop-a --out FILE` | New enrollment for a replacement machine or a leaked agent password |
+| `sudo vrap-agent restore` | List backups, or restore one when given an ID |
+| `sudo vrap-agent status` | Result of the last backup |
 
-Pemeriksaan bisnis (kueri SQL dan hasil yang diharapkan) ditambahkan di bagian `checks` pada
-`/var/lib/rap/clients/NAMA.json`:
+Business checks (an SQL query and its expected result) go in the `checks` section of `/var/lib/vrap/clients/NAME.json`:
 
-    {"name": "tidak ada order yatim", "expect": 0, "sql": "SELECT count(*) FROM ..."}
+    {"name": "no orphaned orders", "expect": 0, "sql": "SELECT count(*) FROM ..."}
 
-## Batas yang diketahui
+## Known limits
 
-- Deteksi ransomware memeriksa file, bukan isi database. File besar hanya diintip di beberapa titik, jadi enkripsi yang
-  sangat jarang bisa lolos, begitu juga enkripsi yang menyentuh satu-dua file teks sekaligus setelah 64 KB pertama.
-- Pemulihan klien selalu mengembalikan seluruh backup, belum bisa memilih satu file atau satu tabel.
-- Uji dua mesin memakai VM di satu komputer, belum lewat internet.
-- Baru dashboard dan laporan bukti yang berbahasa Inggris. Perintah, notifikasi, dan panduan ini masih berbahasa Indonesia.
-- Root di server bisa membaca kunci dan isi backup klien. Salinan kedua mencegah penghapusan, bukan pencurian.
-- Salinan kedua diuji dengan S3 tiruan dan pustaka resmi AWS, belum dengan penyedia S3 sungguhan.
-- Notifikasi diuji dengan server email dan Telegram tiruan, belum dengan penyedia sungguhan.
-- Lab memakai sandbox yang berbagi kernel dengan host, bukan VM.
+- Ransomware detection looks at files, not at database contents. Large files are only sampled at several points, so very sparse
+  encryption can be missed, and so can encryption that touches only one or two text files after their first 64 KB.
+- A client restore always returns the whole backup; you cannot pick a single file or table yet.
+- The two-machine test used VMs on one computer, not the internet.
+- Root on the server can read the keys and the client backups. A second copy prevents deletion, not theft.
+- The second copy was tested with a simulated S3 server and the official AWS library, not with a real S3 provider yet.
+- Alerts were tested with simulated email and Telegram servers, not with real providers yet.
+- The lab uses a sandbox that shares the host's kernel, not a VM.
 
-## Pengembangan
+## Development
 
-    ./build.sh       # membuat dist/*.deb
-    ./run_tests.sh   # semua tes, sekitar 3 menit
+    ./build.sh       # creates dist/*.deb
+    ./run_tests.sh   # every test, about 3 minutes
 
-`go/` berisi agent Windows dan penguji pulih SQL Server. `.tools/` berisi Go 1.26, SQL Server 2022 (lisensi Developer), Restic 0.16.4 (paket Ubuntu) dan rest-server 0.15.0 (rilis GitHub).
+`go/` contains the Windows agent and the SQL Server recovery tester. `.tools/` contains Go 1.26, SQL Server 2022 (Developer licence),
+Restic 0.16.4 (Ubuntu package) and rest-server 0.15.0 (GitHub release). Code comments are in Indonesian.

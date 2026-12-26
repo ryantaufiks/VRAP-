@@ -1,0 +1,19 @@
+[Unit]
+Description=VRAP: remove old backups
+ConditionPathExists=/var/lib/vrap/server.json
+
+[Service]
+Type=oneshot
+User=vrap
+ExecStart=/usr/bin/vrap-server prune
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/vrap
+Nice=15
+CPUWeight=20
+IOWeight=20
+IOSchedulingClass=idle
+TimeoutStartSec=6h

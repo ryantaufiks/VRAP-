@@ -1,0 +1,17 @@
+[Unit]
+Description=VRAP: send a backup
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/vrap-agent/agent.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/vrap-agent backup
+StateDirectory=vrap-agent
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateDevices=yes
+Nice=10
+TimeoutStartSec=12h

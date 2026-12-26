@@ -2,8 +2,8 @@
 set -e
 [ -d /run/systemd/system ] && systemctl daemon-reload || true
 if [ "$1" = purge ]; then
-  rm -f /etc/apparmor.d/rap-lab
-  rm -rf /var/lib/rap-web  # hanya ringkasan dan hash sandi dashboard
+  rm -f /etc/apparmor.d/vrap-lab
+  rm -rf /var/lib/vrap-web  # hanya ringkasan dan hash sandi dashboard
   # Backup klien tidak pernah dihapus otomatis.
-  [ ! -d /var/lib/rap ] || echo "Data backup dibiarkan di /var/lib/rap"
+  [ ! -d /var/lib/vrap ] || echo "Backup data was left in /var/lib/vrap"
 fi

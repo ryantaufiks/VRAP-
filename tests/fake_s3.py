@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, unquote, urlsplit
 from xml.sax.saxutils import escape
 
-from rap.s3 import iso, sign
+from vrap.s3 import iso, sign
 
 NS = 'xmlns="http://s3.amazonaws.com/doc/2006-03-01/"'
 

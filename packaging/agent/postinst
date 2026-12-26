@@ -1,11 +1,11 @@
 #!/bin/sh
 set -e
 if [ "$1" = configure ]; then
-  install -d -m 0700 /etc/rap-agent /var/lib/rap-agent
+  install -d -m 0700 /etc/vrap-agent /var/lib/vrap-agent
   if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
-    systemctl enable rap-agent.timer
-    systemctl restart rap-agent.timer
+    systemctl enable vrap-agent.timer
+    systemctl restart vrap-agent.timer
   fi
-  [ -e /etc/rap-agent/agent.json ] || echo "Langkah berikut: sudo rap-agent setup --help"
+  [ -e /etc/vrap-agent/agent.json ] || echo "Next step: sudo vrap-agent setup --help"
 fi

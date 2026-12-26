@@ -3,9 +3,9 @@ import json, os, random, shutil, socket, subprocess, sys, tempfile, time, unitte
 from pathlib import Path
 from unittest import mock
 
-from rap import server_cli
-from rap.repo import restic, server_snapshots
-from rap.retention import DAY, choose
+from vrap import server_cli
+from vrap.repo import restic, server_snapshots
+from vrap.retention import DAY, choose
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -54,17 +54,17 @@ class LimitsTest(unittest.TestCase):
         self.cli("init", "--host", "127.0.0.1", "--port", port)
         for n in ("toko", "lain"):
             self.cli("add-client", n, "--tables", "t", "--out", self.tmp / n)
-        srv = subprocess.Popen([sys.executable, "-c", "from rap.server_cli import main; main()", "serve"], cwd=ROOT, env=self.env(),
+        srv = subprocess.Popen([sys.executable, "-c", "from vrap.server_cli import main; main()", "serve"], cwd=ROOT, env=self.env(),
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(lambda: (srv.terminate(), srv.wait()))
         time.sleep(1)
         self.rng = random.Random(3)
 
     def env(self):
-        return os.environ | {"RAP_STATE": str(self.state), "RAP_WEB_STATE": str(self.web)}
+        return os.environ | {"VRAP_STATE": str(self.state), "VRAP_WEB_STATE": str(self.web)}
 
     def cli(self, *args, ok=True):
-        r = subprocess.run([sys.executable, "-c", "from rap.server_cli import main; main()", *map(str, args)], cwd=ROOT,
+        r = subprocess.run([sys.executable, "-c", "from vrap.server_cli import main; main()", *map(str, args)], cwd=ROOT,
                            env=self.env(), capture_output=True, text=True)
         self.assertNotIn("Traceback", r.stderr, r.stderr)
         self.assertEqual(r.returncode == 0, ok, f"{args}: {r.stdout}{r.stderr}")
@@ -94,21 +94,21 @@ class LimitsTest(unittest.TestCase):
         self.send("lain", 1000)  # klien lain tidak terganggu
         full = {c["name"]: c["full"] for c in self.data()["clients"]}
         self.assertEqual(full, {"toko": True, "lain": False})
-        from rap import dashboard, notify
-        self.assertIn("mencapai batas", dashboard.overview(self.data(), time.time()))
+        from vrap import dashboard, notify
+        self.assertIn("reached its", dashboard.overview(self.data(), time.time()))
         self.assertIn("toko:batas|penuh", notify.conditions(self.data()))
         self.assertTrue(self.data()["kit_ok"])  # penolakan sementara tidak membuat kit usang
         self.assertNotIn("#", json.loads((self.tmp / "kit2").read_text())["files"]["htpasswd"])
-        self.assertIn("dari batas 5 GB", self.cli("limit", "toko", "--max-gb", 5))
+        self.assertIn("limit 5 GB", self.cli("limit", "toko", "--max-gb", 5))
         time.sleep(.5)
         self.send("toko", 1000)
-        self.assertIn("harus urut", self.cli("limit", "toko", "--keep", "9,3,1", ok=False))
+        self.assertIn("from small to large", self.cli("limit", "toko", "--keep", "9,3,1", ok=False))
 
     def test_prune_frees_space_and_keeps_the_rest_restorable(self):
         repo, disk = self.state / "repos/toko", self.tmp / "usb"
         disk.mkdir()
         (self.state / "offsite.json").write_text(json.dumps({"folder": {"type": "folder", "path": str(disk), "id": "x"}}))
-        (disk / ".rap-salinan").write_text("x")
+        (disk / ".vrap-copy").write_text("x")
         ages, rdir = (400, 5.02, 5.01, 1, 0), self.state / "reports/toko"
         for _ in ages:
             self.send("toko", 2_000_000)
@@ -120,18 +120,18 @@ class LimitsTest(unittest.TestCase):
         ids = [s for s, _ in server_snapshots(repo)]
         self.cli("offsite-sync")
         self.assertEqual(len(list((disk / "toko/snapshots").iterdir())), 5)
-        self.assertIn("2 dari 5", self.cli("prune", "--dry-run"))
+        self.assertIn("2 of 5", self.cli("prune", "--dry-run"))
         self.assertEqual(len(server_snapshots(repo)), 5)
 
         (repo / "locks").mkdir(exist_ok=True)
         busy = repo / "locks" / ("a" * 64)  # agent sedang mengirim
         busy.write_text("x")
-        self.assertIn("sedang menerima backup", self.cli("prune"))
+        self.assertIn("a backup is arriving", self.cli("prune"))
         self.assertEqual(len(server_snapshots(repo)), 5)
         busy.unlink()
 
         before = server_cli_size(repo)
-        self.assertIn("kembali kosong", self.cli("prune"))
+        self.assertIn("MB freed", self.cli("prune"))
         self.assertLess(server_cli_size(repo), before - 3_500_000)
         self.assertEqual([s for s, _ in server_snapshots(repo)], ids[2:])
         self.assertAlmostEqual(server_snapshots(repo)[0][1], now - 5.01 * DAY, delta=1)  # waktu terima tidak berubah
@@ -147,7 +147,7 @@ class LimitsTest(unittest.TestCase):
         restic(disk / "toko", key, "check", "--read-data", "--no-lock")
         time.sleep(.5)
         self.send("toko", 1000)  # diterima lagi setelah selesai
-        self.assertIn("0 dari 4", self.cli("prune"))  # yang terbaru belum diuji: tidak ada yang dibuang
+        self.assertIn("0 of 4", self.cli("prune"))  # yang terbaru belum diuji: tidak ada yang dibuang
 
 
 def server_cli_size(repo):

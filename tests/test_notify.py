@@ -4,11 +4,12 @@ from email import message_from_bytes, policy
 from pathlib import Path
 from unittest import mock
 
-from rap import dashboard as D, notify as N, server_cli as S
+from vrap import dashboard as D, notify as N, server_cli as S
+from vrap.i18n import lang
 
 H = 3600
-CONF = {"smtp_host": "localhost", "smtp_user": "u", "smtp_password": "sandi berspasi", "mail_from": "rap@contoh.test", "mail_to": "a@contoh.test, b@contoh.test",
-        "telegram_token": "123:RAHASIA", "telegram_chat": "42"}
+CONF = {"smtp_host": "localhost", "smtp_user": "u", "smtp_password": "sandi berspasi", "mail_from": "vrap@contoh.test", "mail_to": "a@contoh.test, b@contoh.test",
+        "telegram_token": "123:RAHASIA", "telegram_chat": "42", "language": "id"}
 
 
 def client(name="toko", state="LULUS", verdict="LULUS", copy="OK"):
@@ -32,7 +33,7 @@ class LogicTest(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
-    def run_(self, d, hours, conf={"telegram_token": "x"}):
+    def run_(self, d, hours, conf={"telegram_token": "x", "language": "id"}):
         self.sent.clear()
         errs = N.run(conf, d, self.state, "srv", 1.8e9 + hours * H)
         self.state = json.loads(json.dumps(self.state))  # seperti disimpan ke disk
@@ -71,6 +72,21 @@ class LogicTest(unittest.TestCase):
         self.assertIn("GAGAL dipulihkan", self.sent[0][2])
         self.assertNotIn("SUDAH SELESAI", self.sent[0][2])
 
+    def test_english_is_the_default(self):
+        """Semua jenis pesan, tanpa sisa bahasa Indonesia."""
+        full = client("full", "BELUM DIUJI") | {"full": True, "max_gb": 5}
+        near = client("near", "TERLAMBAT", copy="TERTINGGAL") | {"max_gb": 1, "size": 9e8}
+        bad = data(client(state="CURIGA", verdict="CURIGA"), client("down", "GAGAL", "GAGAL"), full, near, client("new", "BELUM ADA BACKUP", None), free=.03, kit=False)
+        en, said = {"telegram_token": "x"}, []
+        for d, hours in ((data(client()), 0), (bad, 1), (bad, 30), (data(client()), 31), (data(client()), 200)):
+            self.run_(d, hours, en)
+            said += [s + "\n" + b for _, s, b in self.sent]
+        text = "\n".join(said)
+        for want in ("URGENT: problems on srv", "shows signs of ransomware", "FAILED its recovery test", "stopped arriving", "never sent a backup", "still has not been tested",
+                     "5 GB storage limit", "80% of the 1 GB", "3 hours behind", "3% of server storage", "recovery kit is missing", "STILL OPEN", "All problems resolved", "Weekly update"):
+            self.assertIn(want, text)
+        self.assertNotRegex(text, r"(?i)\b(yang|tidak|belum|sudah|masalah|klien|titik|salinan|masih|dari|lagi)\b")
+
     def test_grace_periods(self):
         waiting = data(client(state="BELUM DIUJI"), client("baru", "BELUM ADA BACKUP", None), kit=False)
         self.run_(waiting, 0)
@@ -89,7 +105,7 @@ class LogicTest(unittest.TestCase):
         self.assertEqual(self.sent, [])
 
     def test_failed_channel_retries_alone(self):
-        bad, conf = data(client(state="GAGAL", verdict="GAGAL"), free=.03), {"telegram_token": "x", "smtp_host": "y"}
+        bad, conf = data(client(state="GAGAL", verdict="GAGAL"), free=.03), {"telegram_token": "x", "smtp_host": "y", "language": "id"}
         self.down = {"email"}
         self.assertEqual(self.run_(bad, 0, conf), {"email": "mati"})
         self.assertEqual([s[0] for s in self.sent], ["telegram"])
@@ -248,8 +264,9 @@ class DeliveryTest(unittest.TestCase):
 
     def test_bad_settings_are_not_saved(self):
         self.assertIn("telegram_chat=42   (Operator)", self.rejected(telegram_chat=""))
-        self.assertIn("belum lengkap: mail_to", self.rejected(mail_to=""))
-        self.assertIn("tidak valid", self.rejected(telegram_token="RAHASIA"))
+        self.assertIn("incomplete email settings: mail_to", self.rejected(mail_to=""))
+        self.assertIn("not valid", self.rejected(telegram_token="RAHASIA"))
+        self.assertIn("language must be", self.rejected(language="fr"))
         self.smtp.starttls = False
         self.assertIn("STARTTLS", self.rejected())
         self.smtp.starttls, self.smtp.auth_ok = True, False
@@ -262,6 +279,7 @@ class DeliveryTest(unittest.TestCase):
             self.assertIn("certificate verify failed", self.rejected())
 
     def test_dashboard_shows_notifier_state(self):
+        self.addCleanup(lang.reset, lang.set("id"))
         d = D.demo_data()
         show = lambda v: D.overview(copy.deepcopy(d) | {"notify": v}, time.time())
         self.assertIn("Notifikasi gagal terkirim", show("GAGAL"))

@@ -13,7 +13,7 @@ def free_port():
         return s.getsockname()[1]
 
 
-@unittest.skipUnless((TOOLS / "x-mssql").exists() and (TOOLS / "bin/rap-agent-test").exists(), "SQL Server atau hasil go/build.sh tidak ada")
+@unittest.skipUnless((TOOLS / "x-mssql").exists() and (TOOLS / "bin/vrap-agent-test").exists(), "SQL Server atau hasil go/build.sh tidak ada")
 class MssqlTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="rp-"))
@@ -27,8 +27,8 @@ class MssqlTest(unittest.TestCase):
                     "--bind", self.agent_dir / "staging", self.agent_dir / "staging", "--die-with-parent", "/opt/mssql/bin/sqlservr"],
                    {"PATH": "/usr/bin", "HOME": "/tmp", "LD_LIBRARY_PATH": str(TOOLS / "mssql-stub"), "ACCEPT_EULA": "Y", "MSSQL_PID": "Developer",
                     "MSSQL_SA_PASSWORD": PASSWORD, "MSSQL_TCP_PORT": str(self.sql_port), "MSSQL_IP_ADDRESS": "127.0.0.1", "MSSQL_MEMORY_LIMIT_MB": "2048"})
-        self.env = {"PATH": "/usr/bin", "HOME": str(self.tmp), "TMPDIR": str(self.tmp), "RAP_STATE": str(self.tmp / "state"),
-                    "RAP_AGENT_TEST_DIR": str(self.agent_dir), "PYTHONPATH": str(ROOT), "PYTHONDONTWRITEBYTECODE": "1"}
+        self.env = {"PATH": "/usr/bin", "HOME": str(self.tmp), "TMPDIR": str(self.tmp), "VRAP_STATE": str(self.tmp / "state"),
+                    "VRAP_AGENT_TEST_DIR": str(self.agent_dir), "PYTHONPATH": str(ROOT), "PYTHONDONTWRITEBYTECODE": "1"}
         self.files = self.tmp / "files"
         for i in range(20):
             (self.files / "Faktur Désember").mkdir(exist_ok=True)
@@ -39,11 +39,11 @@ class MssqlTest(unittest.TestCase):
         self.addCleanup(lambda: (p.kill(), p.wait()))
 
     def sql(self, *batches, wait=False):
-        r = subprocess.run([TOOLS / "bin/rap-sql-test", f"127.0.0.1:{self.sql_port}", PASSWORD, "120" if wait else "0", *batches], capture_output=True, text=True)
+        r = subprocess.run([TOOLS / "bin/vrap-sql-test", f"127.0.0.1:{self.sql_port}", PASSWORD, "120" if wait else "0", *batches], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def run_(self, side, *args, ok=True):
-        cmd = [TOOLS / "bin/rap-agent-test"] if side == "agent" else [sys.executable, "-c", "from rap.server_cli import main; main()"]
+        cmd = [TOOLS / "bin/vrap-agent-test"] if side == "agent" else [sys.executable, "-c", "from vrap.server_cli import main; main()"]
         r = subprocess.run([*map(str, cmd), *map(str, args)], env=self.env, capture_output=True, text=True, cwd="/")
         self.assertEqual(r.returncode == 0, ok, f"{args}: {r.stdout}{r.stderr}")
         self.assertNotIn("Traceback", r.stderr)
@@ -56,7 +56,7 @@ class MssqlTest(unittest.TestCase):
 
     def test_full_flow(self):
         self.run_("server", "init", "--host", "127.0.0.1", "--port", free_port())
-        self.assertIn("belum disiapkan", self.run_("server", "add-client", "toko", "--engine", "mssql", "--tables", "x", "--out", self.tmp / "x", ok=False))
+        self.assertIn("not set up", self.run_("server", "add-client", "toko", "--engine", "mssql", "--tables", "x", "--out", self.tmp / "x", ok=False))
         self.assertIn("accept-eula", self.run_("server", "mssql-setup", "--edition", "Developer", ok=False))
         self.sql("CREATE DATABASE [toko.utama]", "USE [toko.utama]", """
             CREATE TABLE customers(id int PRIMARY KEY, name nvarchar(50));
@@ -64,8 +64,8 @@ class MssqlTest(unittest.TestCase):
             CREATE TABLE jejak(id int IDENTITY PRIMARY KEY, waktu datetime2 DEFAULT SYSDATETIME());
             INSERT customers SELECT TOP 1000 ROW_NUMBER() OVER(ORDER BY (SELECT 1)), N'Pelanggan' FROM sys.all_columns;
             INSERT orders SELECT TOP 20000 ROW_NUMBER() OVER(ORDER BY (SELECT 1)), 1, 10 FROM sys.all_columns a, sys.all_columns b;""", wait=True)
-        self.assertIn("lab sql server siap", self.run_("server", "mssql-setup", "--edition", "Developer", "--accept-eula").lower())
-        self.start([sys.executable, "-c", "from rap.server_cli import main; main()", "serve"], self.env)
+        self.assertIn("sql server lab ready", self.run_("server", "mssql-setup", "--edition", "Developer", "--accept-eula").lower())
+        self.start([sys.executable, "-c", "from vrap.server_cli import main; main()", "serve"], self.env)
         time.sleep(1)
         enroll, login = self.tmp / "toko.enroll", self.tmp / "login"
         login.write_text(f"sa\r\n{PASSWORD}\r\n")
@@ -76,21 +76,21 @@ class MssqlTest(unittest.TestCase):
                                   "sql": "SELECT COUNT(*) FROM orders o LEFT JOIN customers c ON c.id=o.customer_id WHERE c.id IS NULL"}]
         policy.write_text(json.dumps(c))
         setup = ["setup", "--enroll", enroll, "--files", self.files, "--instance", f"127.0.0.1:{self.sql_port}", "--sql-login", login, "--database"]
-        self.assertIn("database tidak ada", self.run_("agent", *setup, "salah", ok=False))
-        self.assertIn("tabel wajib", self.run_("agent", *setup, "master", ok=False))
+        self.assertIn("database does not exist", self.run_("agent", *setup, "salah", ok=False))
+        self.assertIn("cannot read required table", self.run_("agent", *setup, "master", ok=False))
         self.assertFalse((self.agent_dir / "data/agent.json").exists())
         self.run_("agent", *setup, "toko.utama")
-        self.assertIn("sudah pernah", self.run_("agent", *setup, "toko.utama", ok=False))
-        self.assertIn("belum pernah", self.run_("agent", "status"))
+        self.assertIn("already set up", self.run_("agent", *setup, "toko.utama", ok=False))
+        self.assertIn("Last backup: never", self.run_("agent", "status"))
 
         # Aplikasi terus menulis selama backup; hasil pulih harus tetap dinyatakan cocok.
-        self.start([TOOLS / "bin/rap-sql-test", f"127.0.0.1:{self.sql_port}", PASSWORD, "0", "USE [toko.utama]",
+        self.start([TOOLS / "bin/vrap-sql-test", f"127.0.0.1:{self.sql_port}", PASSWORD, "0", "USE [toko.utama]",
                     "SET NOCOUNT ON; WHILE 1=1 BEGIN INSERT jejak DEFAULT VALUES; WAITFOR DELAY '00:00:00.002' END"], {"PATH": "/usr/bin"})
         time.sleep(1)
         self.run_("agent", "backup")
-        self.assertIn("BERHASIL", self.run_("agent", "status"))
+        self.assertIn(" OK ", self.run_("agent", "status"))
         self.assertEqual(list((self.agent_dir / "staging").iterdir()), [])  # data klien tidak tertinggal
-        self.assertIn("LULUS", self.run_("server", "verify"))
+        self.assertIn("PASSED", self.run_("server", "verify"))
         good, = self.reports()
         busy = next(x for x in good["checks"] if x["name"] == "jumlah baris jejak")
         self.assertIn(" sampai ", busy["expect"])
@@ -103,7 +103,7 @@ class MssqlTest(unittest.TestCase):
         for p in [p for p in self.files.rglob("*") if p.is_file()]:
             p.write_bytes(rng.randbytes(p.stat().st_size))
         self.run_("agent", "backup")
-        self.assertIn("file umpan berubah", self.run_("server", "verify", ok=False))
+        self.assertIn("decoy file changed", self.run_("server", "verify", ok=False))
         self.assertEqual(self.reports()[-1]["verdict"], "CURIGA")
         self.sql("USE [toko.utama]", "ALTER TABLE orders NOCHECK CONSTRAINT ALL; DELETE customers WHERE id=1")
         self.run_("agent", "backup")
@@ -117,19 +117,19 @@ class MssqlTest(unittest.TestCase):
         out = self.tmp / "pulih"
         restore = lambda *a, ok=True: self.run_("agent", "restore", *a, ok=ok)
         self.assertIn(good["id"], restore())
-        self.assertIn("--to wajib", restore(good["id"], ok=False))
-        self.assertIn("tidak valid", restore("latest", "--to", out, ok=False))
-        self.assertIn("folder baru", restore(good["id"], "--to", self.files, ok=False))
-        self.assertIn("sudah ada", restore(good["id"], "--to", out, "--database", "toko.utama", ok=False))
-        self.assertIn("pemulihan gagal", restore("0" * 8, "--to", out, "--database", "toko_pulih", ok=False))
+        self.assertIn("--to is required", restore(good["id"], ok=False))
+        self.assertIn("invalid backup ID", restore("latest", "--to", out, ok=False))
+        self.assertIn("choose a new folder", restore(good["id"], "--to", self.files, ok=False))
+        self.assertIn("already exists", restore(good["id"], "--to", out, "--database", "toko.utama", ok=False))
+        self.assertIn("restore failed", restore("0" * 8, "--to", out, "--database", "toko_pulih", ok=False))
         self.assertFalse(out.exists())
         r = restore(good["id"], "--to", out, "--database", "toko_pulih")
-        self.assertIn("customers 1000 baris, dbo.orders 20000 baris", r)
+        self.assertIn("customers 1000 rows, dbo.orders 20000 rows", r)
         self.assertEqual((out / "files/Faktur Désember/d3.txt").read_text(), "Faktur 3\n" * 300)
         self.assertEqual(list((self.agent_dir / "staging").iterdir()), [])
         self.sql("USE [toko_pulih]", "IF (SELECT COUNT(*) FROM customers) <> 1000 THROW 50000, 'salah', 1",
                  "USE [toko.utama]", "IF (SELECT COUNT(*) FROM customers) <> 999 THROW 50000, 'asli tersentuh', 1")
-        self.assertIn("sudah ada", restore(good["id"], "--to", self.tmp / "x", "--database", "toko_pulih", ok=False))
+        self.assertIn("already exists", restore(good["id"], "--to", self.tmp / "x", "--database", "toko_pulih", ok=False))
 
         # Agent yang dibajak tidak bisa menghapus backup.
         cfg = json.loads((self.agent_dir / "data/agent.json").read_text())
@@ -152,8 +152,8 @@ class MssqlTest(unittest.TestCase):
 class MssqlLabTest(unittest.TestCase):
     @unittest.skipUnless((TOOLS / "x-mssql").exists(), "SQL Server tidak ada")
     def test_corrupt_bak_fails(self):
-        from rap.agent import sha256
-        from rap.lab import verify
+        from vrap.agent import sha256
+        from vrap.lab import verify
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)
             (root / "db.bak").write_bytes(random.Random(1).randbytes(1 << 20))

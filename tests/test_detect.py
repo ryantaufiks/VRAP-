@@ -2,9 +2,9 @@
 import gzip, os, random, shutil, subprocess, tempfile, unittest, zipfile
 from pathlib import Path
 
-from rap.agent import sha256
-from rap.agent_cli import schedule
-from rap.lab import inventory, ransomware_signals
+from vrap.agent import sha256
+from vrap.agent_cli import schedule
+from vrap.lab import inventory, ransomware_signals
 
 TEXT = "Laporan penjualan toko, baris {}\n"
 
@@ -87,7 +87,7 @@ class ScheduleTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             for every, want in ((1, "*-*-* 00/1:00:00"), (6, "*-*-* 00/6:00:00"), (24, "*-*-* 01:00:00")):
                 schedule(every, Path(t))
-                f = Path(t) / "rap-agent.timer.d/jadwal.conf"
+                f = Path(t) / "vrap-agent.timer.d/schedule.conf"
                 self.assertIn(f"OnCalendar=\nOnCalendar={want}\n", f.read_text())
                 self.assertEqual(f.stat().st_mode & 0o777, 0o644)
                 if shutil.which("systemd-analyze"):

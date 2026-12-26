@@ -1,0 +1,10 @@
+[Unit]
+Description=VRAP: recovery tests every hour
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5m
+Persistent=yes
+
+[Install]
+WantedBy=timers.target

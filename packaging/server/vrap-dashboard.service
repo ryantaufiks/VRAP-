@@ -1,0 +1,22 @@
+[Unit]
+Description=VRAP: web dashboard (127.0.0.1:8470)
+ConditionPathExists=/var/lib/vrap-web/auth.json
+
+[Service]
+User=vrap-web
+ExecStart=/usr/bin/vrap-server dashboard
+Restart=on-failure
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+InaccessiblePaths=-/var/lib/vrap
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressAllow=localhost
+IPAddressDeny=any
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

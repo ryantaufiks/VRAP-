@@ -2,9 +2,9 @@
 import base64, hashlib, json, os, socket, ssl, subprocess, time, unittest, urllib.error, urllib.request, warnings
 from pathlib import Path
 
-from rap.lab import PG_BIN
-from rap.repo import BIN, agent_backup, restic, server_snapshots, verify_all
-from rap.report import render
+from vrap.lab import PG_BIN
+from vrap.repo import BIN, agent_backup, restic, server_snapshots, verify_all
+from vrap.report import render
 from tests.test_lab import LabTest as Base
 
 
@@ -78,8 +78,8 @@ class RepoTest(unittest.TestCase):
         self.assertEqual([(r["id"], r["verdict"]) for r in reports], [(good[:8], "LULUS"), (bad[:8], "CURIGA")],
                          [r["problems"] for r in reports])
         html = render(reports)
-        self.assertIn(f"disarankan:</b> {good[:8]}", html)
-        (Path(__file__).parent.parent / "laporan-contoh.html").write_text(html)
+        self.assertIn(f"Recommended recovery point:</b> {good[:8]}", html)
+        (Path(__file__).parent.parent / "sample-report.html").write_text(html)
         # Isi klien tidak boleh terbaca di penyimpanan tanpa kunci.
         blob = b"".join(p.read_bytes() for p in self.repo_dir.rglob("*") if p.is_file())
         self.assertNotIn(b"Faktur nomor", blob)
@@ -120,7 +120,7 @@ class RepoTest(unittest.TestCase):
         self.assertEqual(server_snapshots(self.repo_dir)[0][0][:8], good[:8])
         reports = verify_all(self.repo_dir, self.key, self.policy)
         self.assertEqual([r["verdict"] for r in reports], ["LULUS", "GAGAL", "GAGAL"])
-        self.assertIn(f"disarankan:</b> {good[:8]}", render(reports))
+        self.assertIn(f"Recommended recovery point:</b> {good[:8]}", render(reports))
 
 
 if __name__ == "__main__":

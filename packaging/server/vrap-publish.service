@@ -1,0 +1,15 @@
+[Unit]
+Description=VRAP: refresh dashboard data
+ConditionPathExists=/var/lib/vrap/server.json
+
+[Service]
+Type=oneshot
+User=vrap
+ExecStart=/usr/bin/vrap-server publish
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/vrap-web /var/lib/vrap
+LogLevelMax=notice

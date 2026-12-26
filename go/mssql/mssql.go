@@ -52,7 +52,7 @@ func Restore(ctx context.Context, db *sql.DB, name, bak string, place func(n int
 		logical, ok := vals[0].(string)
 		kind, ok2 := vals[2].(string)
 		if !ok || !ok2 {
-			return errors.New("daftar file di backup tidak terbaca")
+			return errors.New("cannot read the file list in the backup")
 		}
 		q += ", MOVE " + Literal(logical) + " TO " + Literal(place(n, strings.TrimSpace(kind)))
 	}

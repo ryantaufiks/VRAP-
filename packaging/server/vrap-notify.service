@@ -1,0 +1,17 @@
+[Unit]
+Description=VRAP: send email and Telegram alerts
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/vrap/notify.json
+
+[Service]
+Type=oneshot
+User=vrap
+ExecStart=/usr/bin/vrap-server notify
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/vrap
+TimeoutStartSec=5min

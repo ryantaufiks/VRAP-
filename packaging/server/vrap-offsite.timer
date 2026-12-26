@@ -1,0 +1,10 @@
+[Unit]
+Description=VRAP: second copy every 30 minutes
+
+[Timer]
+OnCalendar=*:0/30
+RandomizedDelaySec=3m
+Persistent=yes
+
+[Install]
+WantedBy=timers.target

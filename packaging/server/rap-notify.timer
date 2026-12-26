@@ -1,9 +1,0 @@
-[Unit]
-Description=RAP: periksa peringatan tiap 5 menit
-
-[Timer]
-OnCalendar=*:0/5
-AccuracySec=15s
-
-[Install]
-WantedBy=timers.target

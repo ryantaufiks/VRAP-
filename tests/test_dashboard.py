@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import urlencode
 
-from rap import dashboard as D, i18n, report, server_cli as S
+from vrap import dashboard as D, i18n, notify, report, server_cli as S
 
 EVIL = "<script>alert(1)</script>'\""
 
@@ -39,7 +39,8 @@ class DashboardTest(unittest.TestCase):
             self.addCleanup(p.stop)
         S.cmd_publish(None)
         self.password = self.new_password()
-        srv = D.create(self.web, 0)
+        self.addCleanup(i18n.lang.reset, i18n.lang.set("id"))
+        srv = D.create(self.web, 0, language="id")
         p = mock.patch.object(D.Handler, "log_message", lambda *a: None)
         p.start()
         self.addCleanup(p.stop)
@@ -70,7 +71,7 @@ class DashboardTest(unittest.TestCase):
             self.assertEqual((s, h["Location"], body), (303, "/login", ""))
         for bad in ("salah", "é", " "):
             self.assertEqual(self.login(bad), (401, ""))
-        self.assertEqual(self.req("GET", "/", "rap=tebakan")[0], 303)
+        self.assertEqual(self.req("GET", "/", "vrap=tebakan")[0], 303)
         s, cookie = self.login()
         self.assertEqual(s, 303)
         for flag in ("HttpOnly", "SameSite=Strict"):
@@ -168,7 +169,7 @@ class DashboardTest(unittest.TestCase):
 
     def test_every_text_is_translated(self):
         texts = {v for s in D.STATES.values() for v in s[3:] if v} | {v[2] for v in D.COPY.values()} | set(D.PLACES.values()) | {"LULUS", "CURIGA", "GAGAL"}
-        for mod in (D, report):
+        for mod in (D, report, notify):
             for n in ast.walk(ast.parse(Path(mod.__file__).read_text())):
                 if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "_" and isinstance(n.args[0], ast.Constant):
                     texts.add(n.args[0].value)
@@ -182,13 +183,13 @@ class DashboardTest(unittest.TestCase):
         words = re.compile(r"\b(klien|pulih|uji|detik|backup terakhir|terakhir|salinan|tidak|belum|yang|dari|jumlah|baris|harap|dapat|umpan|lulus|gagal|curiga|sandi|masuk|"
                            r"keluar|menit|jam|hari|bersih|temuan|contoh|laporan|semua|dan|berubah|hilang|melewati|terlampaui)\b", re.I)
         now, d = time.time(), D.demo_data()
-        pages = [D.login_page(i18n._("Sandi salah. Buat sandi baru dengan: sudo rap-server dashboard-password")), D.overview(d | {"clients": []}, now),
+        pages = [D.login_page(i18n._("Sandi salah. Buat sandi baru dengan: sudo vrap-server dashboard-password")), D.overview(d | {"clients": []}, now),
                  D.overview(d | {"offsite": False, "kit_ok": False, "notify": "GAGAL", "generated": 1, "disk": {"free": 1, "total": 100}}, now, True)]
         for c in d["clients"]:  # data demo apa adanya
             pages += [D.detail(d, c, now, True), report.render(c["reports"])]
         found = ["file umpan hilang: a", "file umpan berubah: a", "3 file tampak terenkripsi, contoh: a", "2/2 file berubah atau hilang sejak titik bersih terakhir",
                  "RTO terlampaui: 3.5 > 1 detik", "melewati batas 5 detik", "tabel wajib tidak ada di manifest: a", "2 file tidak cocok dengan manifest, contoh: a",
-                 "pemeriksaan gagal: jumlah baris a (harap 5 sampai 7, dapat 4)", "restore repo gagal: x", "PostgreSQL klien lebih baru dari lab (versi 16); pasang versi yang sama atau lebih baru di server RAP", "manifest tidak valid: x"]
+                 "pemeriksaan gagal: jumlah baris a (harap 5 sampai 7, dapat 4)", "restore repo gagal: x", "PostgreSQL klien lebih baru dari lab (versi 16); pasang versi yang sama atau lebih baru di server VRAP", "manifest tidak valid: x"]
         for state in D.STATES:
             for copy in D.COPY:
                 rs = [r | {"problems": found} for r in d["clients"][2]["reports"]]
@@ -207,9 +208,9 @@ class DashboardTest(unittest.TestCase):
         s, h, _ = self.req("GET", "/login?lang=en")
         self.assertEqual((s, h["Location"]), (303, "/login"))
         en = h["Set-Cookie"].split(";")[0]
-        self.assertIn("Sign in to RAP", self.req("GET", "/login", en)[2])
-        self.assertIn("Masuk ke RAP", self.req("GET", "/login")[2])
-        self.assertIn("Masuk ke RAP", self.req("GET", "/login", "lang=<script>")[2])
+        self.assertIn("Sign in to VRAP", self.req("GET", "/login", en)[2])
+        self.assertIn("Masuk ke VRAP", self.req("GET", "/login")[2])
+        self.assertIn("Masuk ke VRAP", self.req("GET", "/login", "lang=<script>")[2])
         c = self.login()[1].split(";")[0] + "; " + en
         self.assertIn("<html lang=en>", self.req("GET", "/", c)[2])
         s, h, body = self.req("GET", "/client/toko/report", c)

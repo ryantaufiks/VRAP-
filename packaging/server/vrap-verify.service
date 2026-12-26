@@ -1,0 +1,17 @@
+[Unit]
+Description=VRAP: recovery-test new backups
+ConditionPathExists=/var/lib/vrap/server.json
+
+[Service]
+Type=oneshot
+User=vrap
+ExecStart=/usr/bin/vrap-server verify
+AppArmorProfile=-vrap-lab
+NoNewPrivileges=yes
+PrivateTmp=yes
+# Uji pulih boleh lambat; backup yang masuk dan layanan lain di mesin ini didahulukan.
+Nice=15
+CPUWeight=20
+IOWeight=20
+IOSchedulingClass=idle
+TimeoutStartSec=6h

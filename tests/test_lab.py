@@ -2,9 +2,9 @@
 import os, random, shutil, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 
-from rap.agent import collect, sha256
-from rap.lab import PG_BIN, verify
-from rap.report import render
+from vrap.agent import collect, sha256
+from vrap.lab import PG_BIN, verify
+from vrap.report import render
 
 
 
@@ -61,7 +61,7 @@ class LabTest(unittest.TestCase):
         self.assertEqual(len(bad["signals"]), 3)
         good["id"], bad["id"] = "backup-1", "backup-2"
         html = render([good, bad])
-        self.assertIn("disarankan:</b> backup-1", html)
+        self.assertIn("Recommended recovery point:</b> backup-1", html)
 
     def test_corrupt_dump_fails(self):
         d = self.backup("a")
@@ -114,7 +114,7 @@ class LabTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             (Path(t) / "data").mkdir()
             (Path(t) / "tmp").mkdir()
-            code = ("import sys; from pathlib import Path; from rap.util import exit_on_signals; from rap.lab import restore_in_sandbox; "
+            code = ("import sys; from pathlib import Path; from vrap.util import exit_on_signals; from vrap.lab import restore_in_sandbox; "
                     "exit_on_signals(); restore_in_sandbox(Path(sys.argv[1]), {'checks': []}, 60)")
             p = subprocess.Popen([sys.executable, "-c", code, Path(t) / "data"], env=os.environ | {"TMPDIR": f"{t}/tmp"})
             while not list(Path(t, "tmp").glob("rp-db-*")) and p.poll() is None:

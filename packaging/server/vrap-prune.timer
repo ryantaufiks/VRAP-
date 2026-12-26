@@ -1,0 +1,10 @@
+[Unit]
+Description=VRAP: remove old backups daily
+
+[Timer]
+OnCalendar=*-*-* 04:40:00
+RandomizedDelaySec=10m
+Persistent=yes
+
+[Install]
+WantedBy=timers.target

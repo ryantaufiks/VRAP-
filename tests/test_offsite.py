@@ -2,10 +2,10 @@
 import json, os, shutil, socket, subprocess, sys, tempfile, time, unittest, unittest.mock
 from pathlib import Path
 
-from rap.agent import collect
-from rap.repo import restic
-from rap.s3 import S3Error
-from rap import offsite, stores
+from vrap.agent import collect
+from vrap.repo import restic
+from vrap.s3 import S3Error
+from vrap import offsite, stores
 from tests.fake_s3 import FakeS3
 from tests.test_lab import LabTest as Base
 
@@ -24,8 +24,8 @@ class OffsiteTest(unittest.TestCase):
         self.state.mkdir()
 
     def cli(self, *args, ok=True):
-        r = subprocess.run([sys.executable, "-c", "from rap.server_cli import main; main()", *map(str, args)], cwd=ROOT,
-                           env=os.environ | {"RAP_STATE": str(self.state)}, capture_output=True, text=True)
+        r = subprocess.run([sys.executable, "-c", "from vrap.server_cli import main; main()", *map(str, args)], cwd=ROOT,
+                           env=os.environ | {"VRAP_STATE": str(self.state)}, capture_output=True, text=True)
         self.assertEqual(r.returncode == 0, ok, f"{args}: {r.stdout}{r.stderr}")
         self.assertNotIn("Traceback", r.stderr)
         return r.stdout + r.stderr
@@ -36,7 +36,7 @@ class OffsiteTest(unittest.TestCase):
         return s
 
     def setup_offsite(self, s, ok=True):
-        return self.cli("offsite-setup", "--endpoint", s.url, "--region", "ap-southeast-1", "--bucket", "rap",
+        return self.cli("offsite-setup", "--endpoint", s.url, "--region", "ap-southeast-1", "--bucket", "vrap",
                         "--credentials", self.creds, ok=ok)
 
     def backup(self, tag):
@@ -53,16 +53,16 @@ class OffsiteTest(unittest.TestCase):
         canary = json.loads((self.work / "e").read_text())["canary"]
         (self.files / canary["name"]).write_text(canary["content"])
         self.backup("a")
-        self.assertIn("TIDAK ADA", self.cli("status"))
+        self.assertIn("NONE", self.cli("status"))
         (self.state / "offsite").rmdir()  # seperti server yang di-upgrade dari 0.1
         self.setup_offsite(s)
         self.cli("offsite-sync")
-        self.assertIn("recovery kit belum dibuat", self.cli("status"))
+        self.assertIn("recovery kit is missing", self.cli("status"))
         self.cli("recovery-kit", "--out", self.work / "kit")
         self.assertEqual((self.work / "kit").stat().st_mode & 0o777, 0o600)
-        self.assertNotIn("PERHATIAN", self.cli("status"))
+        self.assertNotIn("WARNING", self.cli("status"))
         puts = s.puts
-        self.assertIn("0 file baru", self.cli("offsite-sync"))
+        self.assertIn("0 new files", self.cli("offsite-sync"))
         self.assertEqual(s.puts, puts)
         (self.files / "baru.txt").write_text("transaksi baru\n" * 50)
         self.backup("b")
@@ -87,14 +87,14 @@ class OffsiteTest(unittest.TestCase):
         self.state.mkdir()
 
         time.sleep(1.1)
-        self.assertIn("1 versi palsu atau rusak diabaikan", self.cli("offsite-restore", "--kit", self.work / "kit"))
+        self.assertIn("1 fake or damaged versions ignored", self.cli("offsite-restore", "--kit", self.work / "kit"))
         out = self.cli("verify")
-        self.assertEqual(out.count(" LULUS "), 2, out)
+        self.assertEqual(out.count(" PASSED "), 2, out)
         self.assertEqual((self.state / "tls.crt").read_text(), crt)  # agent lama tetap mengenali server baru
         for p in (self.state / "repos/toko/snapshots").iterdir():
             self.assertLess(p.stat().st_mtime, time.time() - 1)
-        self.assertIn("sudah disiapkan", self.cli("offsite-restore", "--kit", self.work / "kit", ok=False))
-        self.assertIn("kunci diperpanjang", self.cli("offsite-sync"))  # server baru melanjutkan salinan yang sama
+        self.assertIn("already set up", self.cli("offsite-restore", "--kit", self.work / "kit", ok=False))
+        self.assertIn("locks extended", self.cli("offsite-sync"))  # server baru melanjutkan salinan yang sama
 
     def prepare(self):
         self.cli("init", "--host", "backup.contoh.test")
@@ -109,9 +109,9 @@ class OffsiteTest(unittest.TestCase):
         self.state.mkdir()
         time.sleep(1.1)
         out = self.cli("offsite-restore", "--kit", self.work / "kit", *source)
-        self.assertRegex(out, r"toko: [1-9]\d* file dipulihkan")
+        self.assertRegex(out, r"toko: [1-9]\d* files restored")
         self.assertTrue(json.loads(next((self.state / "offsite").glob("*/toko.json")).read_text())["files"])
-        self.assertIn(" LULUS ", self.cli("verify"))
+        self.assertIn(" PASSED ", self.cli("verify"))
         self.assertNotIn("recovery kit", self.cli("status"))  # kit yang baru dipakai tidak disebut usang
         return out
 
@@ -129,49 +129,49 @@ class OffsiteTest(unittest.TestCase):
             x.bind(("127.0.0.1", 0))
             port = x.getsockname()[1]
         self.on(second, "init", "--host", "127.0.0.1", "--port", port)
-        srv = subprocess.Popen([sys.executable, "-c", "from rap.server_cli import main; main()", "serve"], cwd=ROOT,
-                               env=os.environ | {"RAP_STATE": str(second)}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        srv = subprocess.Popen([sys.executable, "-c", "from vrap.server_cli import main; main()", "serve"], cwd=ROOT,
+                               env=os.environ | {"VRAP_STATE": str(second)}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(lambda: (srv.terminate(), srv.wait()))
         time.sleep(1)
         self.on(second, "accept-copies", "utama", "--out", self.work / "salinan")
-        self.assertIn("sudah terdaftar", self.on(second, "accept-copies", "utama", "--out", self.work / "x", ok=False))
+        self.assertIn("already registered", self.on(second, "accept-copies", "utama", "--out", self.work / "x", ok=False))
         self.on(second, "add-client", "lain", "--tables", "x", "--out", self.work / "lain")
         time.sleep(.5)
         self.prepare()
-        self.assertIn("menolak penghapusan", self.cli("offsite-setup", "--server", self.work / "salinan"))
+        self.assertIn("refuses deletion", self.cli("offsite-setup", "--server", self.work / "salinan"))
         self.cli("offsite-sync")
-        self.assertIn("0 file baru", self.cli("offsite-sync"))
-        self.assertRegex(self.cli("status"), r"BELUM DIUJI +OK ")
+        self.assertIn("0 new files", self.cli("offsite-sync"))
+        self.assertRegex(self.cli("status"), r"UNTESTED +OK ")
         self.cli("recovery-kit", "--out", self.work / "kit")
-        snap, = (second / "repos/salinan_utama/toko/snapshots").iterdir()
+        snap, = (second / "repos/copies_utama/toko/snapshots").iterdir()
         received = int(time.time()) - 7200
         os.utime(snap, (received, received))
         (self.work / "web").mkdir()
-        with unittest.mock.patch.dict(os.environ, RAP_WEB_STATE=str(self.work / "web")):
+        with unittest.mock.patch.dict(os.environ, VRAP_WEB_STATE=str(self.work / "web")):
             self.on(second, "publish")
 
         # Penyerang memegang server utama beserta sandi salinannya.
         conf = json.loads((self.state / "offsite.json").read_text())["server"]
-        store, repo = stores.connect(conf), second / "repos/salinan_utama/toko"
+        store, repo = stores.connect(conf), second / "repos/copies_utama/toko"
         before = {str(p.relative_to(repo)): p.read_bytes() for p in repo.rglob("*") if p.is_file()}
         self.assertEqual(set(before), set(store.present("toko")))
         for rel in before:
             for method, body in (("DELETE", None), ("POST", b"sampah")):
-                with self.assertRaisesRegex(ValueError, "menjawab 4"):
+                with self.assertRaisesRegex(ValueError, "answered 4"):
                     store.request(method, store.path(f"toko/{rel}"), body)
-        with self.assertRaisesRegex(ValueError, "menjawab 4"):
+        with self.assertRaisesRegex(ValueError, "answered 4"):
             store.request("DELETE", "toko/")
         for method in ("DELETE", "POST"):  # catatan waktu terima juga tidak bisa dipalsukan
-            with self.assertRaisesRegex(ValueError, "menjawab 403"):
-                store.request(method, "waktu_toko/config", b"{}")
-        with self.assertRaisesRegex(ValueError, "file berbeda"):
+            with self.assertRaisesRegex(ValueError, "answered 403"):
+                store.request(method, "received_toko/config", b"{}")
+        with self.assertRaisesRegex(ValueError, "a different file"):
             store.put("toko/config", b"sampah")
         other = stores.connect(conf)
         other.user = "lain"
-        with self.assertRaisesRegex(ValueError, "menjawab 401"):
+        with self.assertRaisesRegex(ValueError, "answered 401"):
             other.get("config")
         self.assertEqual({str(p.relative_to(repo)): p.read_bytes() for p in repo.rglob("*") if p.is_file()}, before)
-        self.assertNotIn("PERHATIAN", self.rebuild())
+        self.assertNotIn("WARNING", self.rebuild())
         self.assertEqual((self.state / "repos/toko/snapshots" / snap.name).stat().st_mtime, received)
         (self.state / "offsite/server/toko.json").unlink()  # catatan hilang: dicocokkan lagi, bukan gagal
         self.cli("offsite-sync")
@@ -186,25 +186,25 @@ class OffsiteTest(unittest.TestCase):
         disk = Path(t.name, "usb")
         disk.mkdir()
         self.prepare()
-        self.assertIn("disk yang sama", self.cli("offsite-setup", "--folder", self.work, ok=False))
-        self.assertIn("satu jenis", self.cli("offsite-setup", "--folder", disk, "--endpoint", "https://x", ok=False))
-        self.assertIn("pilih satu", self.cli("offsite-setup", ok=False))
+        self.assertIn("same disk", self.cli("offsite-setup", "--folder", self.work, ok=False))
+        self.assertIn("one kind", self.cli("offsite-setup", "--folder", disk, "--endpoint", "https://x", ok=False))
+        self.assertIn("choose one", self.cli("offsite-setup", ok=False))
         self.setup_offsite(self.store())
         self.cli("offsite-sync")
-        self.assertIn("TIDAK terkunci", self.cli("offsite-setup", "--folder", disk))
+        self.assertIn("NOT locked", self.cli("offsite-setup", "--folder", disk))
         out = self.cli("offsite-sync")  # cloud sudah lengkap, disk baru diisi penuh
-        self.assertRegex(out, r"toko -> s3: 0 file baru")
+        self.assertRegex(out, r"toko -> s3: 0 new files")
         self.assertRegex(out, r"toko -> folder: [1-9]")
-        self.assertRegex(self.cli("status"), r"BELUM DIUJI +OK ")  # satu salinan terkunci sudah melindungi
+        self.assertRegex(self.cli("status"), r"UNTESTED +OK ")  # satu salinan terkunci sudah melindungi
         self.cli("recovery-kit", "--out", self.work / "kit")
         snap, = (disk / "toko/snapshots").iterdir()
         snap.unlink()
-        self.assertIn("1 file baru", self.cli("offsite-sync"))  # yang hilang dari disk disalin lagi
+        self.assertIn("1 new files", self.cli("offsite-sync"))  # yang hilang dari disk disalin lagi
         self.assertTrue(snap.exists())
         disk.rename(disk.with_name("lepas"))  # disk terlepas: folder kosong di disk utama tidak boleh terisi
         disk.mkdir()
         out = self.cli("offsite-sync", ok=False)
-        self.assertIn("tidak terpasang", out)
+        self.assertIn("not mounted", out)
         self.assertIn("toko -> s3:", out)  # cloud tetap jalan walau disk terlepas
         self.assertEqual(list(disk.iterdir()), [])
         disk.rmdir()
@@ -212,11 +212,11 @@ class OffsiteTest(unittest.TestCase):
         junk = disk / "toko/data/00" / ("0" * 64)
         junk.parent.mkdir(exist_ok=True)
         junk.write_bytes(b"rusak")
-        self.assertIn("Memulihkan dari: s3", self.rebuild())  # yang terkunci didahulukan
-        self.assertIn("1 versi palsu atau rusak", self.rebuild("--from", "folder"))
+        self.assertIn("Restoring from: s3", self.rebuild())  # yang terkunci didahulukan
+        self.assertIn("1 fake or damaged versions", self.rebuild("--from", "folder"))
         self.cli("offsite-remove", "s3")
-        self.assertIn("TANPA KUNCI", self.cli("status"))
-        self.assertIn("tidak ada salinan", self.cli("offsite-remove", "s3", ok=False))
+        self.assertIn("UNLOCKED", self.cli("status"))
+        self.assertIn("no copy of kind", self.cli("offsite-remove", "s3", ok=False))
 
     def test_upgrade_keeps_single_copy(self):
         """Pengaturan sebelum 0.10: satu tempat, catatan langsung di folder offsite."""
@@ -228,12 +228,12 @@ class OffsiteTest(unittest.TestCase):
         del conf["type"]
         (self.state / "offsite.json").write_text(json.dumps(conf))
         (self.state / "offsite/s3/toko.json").rename(self.state / "offsite/toko.json")
-        self.assertIn("toko -> s3: 0 file baru", self.cli("offsite-sync"))
+        self.assertIn("toko -> s3: 0 new files", self.cli("offsite-sync"))
 
     def test_unsafe_storage_is_rejected(self):
         self.cli("init", "--host", "127.0.0.1")
         self.setup_offsite(self.store(lock=False), ok=False)
-        self.assertIn("bisa dihapus", self.setup_offsite(self.store(enforce=False), ok=False))
+        self.assertIn("could still be deleted", self.setup_offsite(self.store(enforce=False), ok=False))
         self.creds.write_text("access_key=AKIDEMO\nsecret_key=salah\n")
         self.assertIn("SignatureDoesNotMatch", self.setup_offsite(self.store(), ok=False))
         self.assertIn("https", self.cli("offsite-setup", "--endpoint", "http://s3.contoh.test", "--region", "x",
@@ -244,7 +244,7 @@ class OffsiteTest(unittest.TestCase):
         s = self.store()
         repo, st = self.work / "r", self.work / "st.json"
         restic(repo, "k", "init")
-        conf = {"endpoint": s.url, "region": "x", "bucket": "rap", "retain_days": 30,
+        conf = {"endpoint": s.url, "region": "x", "bucket": "vrap", "retain_days": 30,
                 "access_key": "AKIDEMO", "secret_key": "rahasia/uji+1"}
         n, _ = offsite.sync(conf, "c", repo, st)
         state = json.loads(st.read_text())
@@ -261,24 +261,24 @@ class OffsiteTest(unittest.TestCase):
             offsite.sync(conf, "c", repo, st)
 
     def test_matches_official_aws_client(self):
-        """botocore (klien resmi AWS) dan klien RAP harus saling membaca di server yang sama."""
+        """botocore (klien resmi AWS) dan klien VRAP harus saling membaca di server yang sama."""
         try:
             import botocore.session
             from botocore.config import Config
         except ImportError:
-            self.skipTest("botocore tidak terpasang")
+            self.skipTest("botocore not mounted")
         s = self.store()
         c = botocore.session.Session().create_client(
             "s3", region_name="ap-southeast-1", endpoint_url=s.url, aws_access_key_id="AKIDEMO",
             aws_secret_access_key="rahasia/uji+1", config=Config(s3={"addressing_style": "path", "payload_signing_enabled": True}))
         self.addCleanup(c.close)
-        ours = stores.connect({"endpoint": s.url, "region": "ap-southeast-1", "bucket": "rap",
+        ours = stores.connect({"endpoint": s.url, "region": "ap-southeast-1", "bucket": "vrap",
                                 "access_key": "AKIDEMO", "secret_key": "rahasia/uji+1"}).s3
         v = ours.put_locked("a b/ü+.txt", b"isi", time.time() + 99)
-        self.assertEqual(c.get_object(Bucket="rap", Key="a b/ü+.txt", VersionId=v)["Body"].read(), b"isi")
+        self.assertEqual(c.get_object(Bucket="vrap", Key="a b/ü+.txt", VersionId=v)["Body"].read(), b"isi")
         for i in range(4):
-            c.put_object(Bucket="rap", Key=f"b/{i}", Body=b"x")
-        theirs = [(o["Key"], o["VersionId"]) for p in c.get_paginator("list_object_versions").paginate(Bucket="rap") for o in p["Versions"]]
+            c.put_object(Bucket="vrap", Key=f"b/{i}", Body=b"x")
+        theirs = [(o["Key"], o["VersionId"]) for p in c.get_paginator("list_object_versions").paginate(Bucket="vrap") for o in p["Versions"]]
         self.assertEqual([x[:2] for x in ours.versions("")], theirs)
         self.assertEqual(len(theirs), 5)
 

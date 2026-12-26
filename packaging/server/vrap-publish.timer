@@ -1,0 +1,9 @@
+[Unit]
+Description=VRAP: refresh dashboard data every minute
+
+[Timer]
+OnCalendar=minutely
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

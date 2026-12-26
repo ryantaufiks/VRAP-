@@ -1,0 +1,18 @@
+[Unit]
+Description=VRAP: copy backups to the second storage
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/vrap/offsite.json
+
+[Service]
+Type=oneshot
+User=vrap
+ExecStart=/usr/bin/vrap-server offsite-sync
+NoNewPrivileges=yes
+# full, bukan strict: tujuan salinan bisa berupa disk yang di-mount di mana saja.
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+Nice=10
+TimeoutStartSec=24h
