@@ -10,10 +10,12 @@ build() { # nama, deskripsi, dependensi, modul, biner
   for m in $4; do install -m 0644 "vrap/$m.py" "$p/vrap/"; done
   for b in $5; do install -m 0755 ".tools/bin/$b" "$p/bin/"; done
   install -m 0644 packaging/$1/*.service packaging/$1/*.timer "$r/usr/lib/systemd/system/"
+  if [ "$1" = server ]; then install -m 0644 packaging/server/*.socket "$r/usr/lib/systemd/system/"; fi
   if [ -f "packaging/$1/apparmor" ]; then install -m 0644 "packaging/$1/apparmor" "$p/"; fi
   install -m 0644 .tools/x-restic/usr/share/doc/restic/copyright "$r/usr/share/doc/$n/restic-copyright"
   if [ "$1" = server ]; then
-    install -m 0644 vrap/dashboard.css vrap/dashboard.js "$p/vrap/"
+    install -m 0644 vrap/dashboard.css vrap/dashboard.js vrap/doto.woff2 "$p/vrap/"
+    install -m 0644 packaging/server/doto-LICENSE "$r/usr/share/doc/$n/doto-font-LICENSE"
     install -d "$p/mssql-stub"; install -m 0644 .tools/mssql-stub/*.so.0 "$p/mssql-stub/"
     install -m 0644 go/cmd/vrap-agent/embed/licenses.txt "$r/usr/share/doc/$n/vrap-mssql-licenses"
   fi
@@ -35,7 +37,7 @@ P
 }
 build server "VRAP: append-only backup server with automated recovery tests" \
   "python3 (>= 3.10), libc6 (>= 2.34), passwd, postgresql, bubblewrap, openssl, ca-certificates" \
-  "__init__ util i18n agent repo lab lab_inner report s3 stores offsite retention notify dashboard server_cli" "restic rest-server vrap-mssql" &
+  "__init__ util i18n agent repo lab lab_inner report s3 stores offsite retention notify qr pages accounts manager dashboard server_cli" "restic rest-server vrap-mssql" &
 S=$!
 build agent "VRAP: client backup agent" "python3 (>= 3.10), libc6 (>= 2.34), postgresql-client" \
   "__init__ util i18n agent repo report recover agent_cli" "restic"

@@ -1,0 +1,17 @@
+[Unit]
+Description=VRAP: sign-in and permission checks for the dashboard
+
+[Service]
+User=vrap
+ExecStart=/usr/bin/vrap-server manager
+Restart=on-failure
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ReadWritePaths=/var/lib/vrap
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=256M

@@ -258,7 +258,7 @@ class DeliveryTest(unittest.TestCase):
             S.cmd_notify(None)
         self.assertEqual(len(self.smtp.mail), n)
         S.cmd_publish(None)
-        web = (self.tmp / "web/data.json").read_text()
+        web = (self.state / "data.json").read_text()
         self.assertNotIn("RAHASIA", web)
         self.assertEqual(json.loads(web)["notify"], "OK")
 

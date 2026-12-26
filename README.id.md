@@ -220,8 +220,10 @@ S3 dan server kedua tidak: di S3, pasang aturan lifecycle yang menghapus objek s
 
 ## Dashboard web
 
-    sudo vrap-server dashboard-password      # tampil sekali, simpan
-    sudo systemctl start vrap-publish vrap-dashboard
+    sudo vrap-server user-add anda@contoh.com --name "Nama Anda" --role owner
+
+Buka dashboard, pilih "Siapkan akun Anda", lalu masukkan kode penyiapan dari perintah itu. Anda membuat sandi sendiri dan
+menghubungkan aplikasi autentikator di ponsel. Orang lain ditambahkan Pemilik dari halaman "Pengguna dan peran".
 
 Dashboard hanya bisa dibuka dari server itu sendiri (`127.0.0.1:8470`). Dari laptop Anda, pakai terowongan SSH
 lalu buka http://127.0.0.1:8470:
@@ -231,15 +233,38 @@ lalu buka http://127.0.0.1:8470:
 Untuk akses lewat domain, pasang reverse proxy HTTPS (misalnya Caddy atau nginx) di server yang sama yang
 meneruskan ke `127.0.0.1:8470` dan mengirim `X-Forwarded-Proto: https`. Jangan pernah membukanya lewat HTTP biasa.
 
-- Bawaannya bahasa Inggris. Tombol di kanan atas mengganti ke bahasa Indonesia untuk browser itu saja.
-- Hanya baca: tidak ada tombol yang mengubah server. Data klien diterbitkan tiap menit, dan halaman yang terbuka
+- Bawaannya bahasa Inggris. Tautan di bawah menu mengganti ke bahasa Indonesia untuk browser itu saja.
+- Tidak ada tombol yang mengubah server backup. Yang bisa diatur di sini hanya akun. Data klien diterbitkan tiap menit, dan halaman yang terbuka
   memperbarui dirinya sendiri tanpa dimuat ulang.
 - Grafik "Aktivitas server sekarang" (data masuk, prosesor, memori) diperbarui tiap 2 detik dan menyimpan 5 menit terakhir.
   Angkanya untuk seluruh server, bukan per klien. "Data masuk" menghitung semua lalu lintas jaringan, tidak hanya backup.
 - Perkiraan kapan disk penuh muncul setelah 4 hari, dihitung dari laju pemakaian 30 hari terakhir. Ukuran klien dihitung tiap jam.
-- Berjalan sebagai pengguna `vrap-web`, yang tidak bisa membaca kunci maupun backup.
-- Satu sandi untuk operator; belum ada akun per klien. Jangan beri sandi ini ke klien.
-- Membuat sandi baru langsung mengeluarkan semua sesi. Sandi tidak ikut recovery kit.
+- Halaman web berjalan sebagai pengguna `vrap-web`, yang tidak bisa membaca kunci, backup, akun, maupun ringkasan status. Ia bertanya ke
+  layanan terpisah, `vrap-manager`, yang memeriksa hak akses dan tidak punya akses jaringan.
+- Tiap halaman diperiksa terhadap WCAG 2.2 AA dengan axe-core dan keyboard, terang dan gelap, sampai lebar 320 piksel. Ini pemeriksaan
+  kami sendiri, bukan sertifikasi pihak luar.
+
+### Orang dan hak akses
+
+| | Pemilik | Teknisi | Auditor | Pengguna klien |
+|---|---|---|---|---|
+| Status dan laporan | semua klien | yang ditugaskan | yang ditugaskan | perusahaannya |
+| Catatan audit | semua | klien yang ditugaskan | klien yang ditugaskan | tidak |
+| Kondisi server | ya | tidak | tidak | tidak |
+| Mengatur orang | ya | tidak | tidak | tidak |
+| Membuka file di backup, menghapus backup | tidak seorang pun | tidak seorang pun | tidak seorang pun | tidak seorang pun |
+
+Untuk saat ini teknisi dan auditor melihat hal yang sama. Setelah pengaturan pindah ke dashboard, hanya teknisi yang bisa mengubahnya.
+
+- Pemilik selalu tepat satu orang. Klien yang tidak ditugaskan kepada seseorang disembunyikan, termasuk namanya.
+- Semua orang butuh sandi minimal 12 karakter dan kode 6 angka. Lima percobaan salah mengunci akun selama 15 menit.
+- Tiap orang mendapat 8 kode pemulihan. Satu kode menggantikan ponsel, satu kali. Sesi berakhir setelah 12 jam.
+- Sandi lupa atau ponsel hilang: Pemilik memakai "Atur ulang akun". Untuk Pemilik: `sudo vrap-server user-reset anda@contoh.com`.
+- Catatan audit memuat tiap masuk, percobaan yang ditolak, perubahan dari dashboard dan terminal, serta backup yang mencurigakan atau gagal.
+  `sudo vrap-server audit --verify` menemukan baris yang diubah atau dihapus di tengah. Yang tidak bisa dideteksi: penghapusan baris
+  terbaru, atau penulisan ulang seluruhnya oleh orang yang punya akses root ke server.
+- Akun tidak ikut recovery kit. Setelah membangun ulang server, jalankan `user-add` lagi.
+- Memperbarui dari 0.12 atau lebih lama: sandi dashboard yang tunggal tidak berlaku lagi. Jalankan `user-add` sekali.
 
 Demo dengan data contoh, tanpa memasang apa pun di server: `./demo.sh`, atau `vrap-server dashboard --demo`. Untuk demo yang
 langsung berbahasa Indonesia: `./demo.sh --lang id`.
@@ -294,6 +319,8 @@ Tanpa baris `language=id`, pesannya berbahasa Inggris. Lalu pasang. Perintah ini
 | `sudo systemctl start vrap-verify` | Uji pulih sekarang (otomatis tiap jam) |
 | `sudo vrap-server report toko-a --out laporan.html` | Ekspor laporan bukti (tambahkan `--lang id` untuk bahasa Indonesia) |
 | `sudo vrap-server renew-client toko-a --out FILE` | Pendaftaran baru untuk mesin pengganti atau sandi agent yang bocor |
+| `sudo vrap-server users`, `user-add`, `user-reset`, `user-remove` | Orang yang bisa masuk ke dashboard |
+| `sudo vrap-server audit [--verify]` | Menampilkan catatan audit, atau memeriksa apakah ada yang diubah |
 | `sudo vrap-agent restore` | Daftar backup, dan pemulihan bila diberi ID |
 | `sudo vrap-agent status` | Hasil backup terakhir |
 

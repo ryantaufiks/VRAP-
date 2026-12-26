@@ -6,9 +6,16 @@
   const fmt = (v) => v.toLocaleString(document.documentElement.lang, { maximumFractionDigits: v < 10 ? 1 : 0 });
   let samples = [];
 
-  function online(ok) {
-    pill.classList.toggle("off", !ok);
-    pill.lastElementChild.textContent = ok ? pill.dataset.on : pill.dataset.off;
+  // WCAG 2.2.2: yang bergerak sendiri harus bisa dijeda.
+  let paused = false, ok = true;
+  function label() {
+    pill.classList.toggle("off", !ok && !paused);
+    pill.classList.toggle("paused", paused);
+    pill.lastElementChild.textContent = paused ? pill.dataset.paused : ok ? pill.dataset.on : pill.dataset.off;
+  }
+  function online(v) {
+    ok = v;
+    label();
   }
   function el(name, attrs, text) {
     const n = document.createElementNS(NS, name);
@@ -31,6 +38,7 @@
       if (now && now.innerHTML !== old.innerHTML && !old.contains(document.activeElement)) old.replaceWith(document.adoptNode(now));
     }
     document.title = next.title;
+    bars();
   }
 
   function scale(max) {
@@ -77,14 +85,50 @@
     svg.addEventListener("pointerleave", () => { delete fig.pointer; draw(fig); });
   }
 
+  // Satu perhentian Tab per grafik; di dalamnya pindah dengan panah, Home, dan End. Tanpa skrip, tiap batang tetap bisa dicapai.
+  function bars() {
+    for (const svg of document.querySelectorAll("svg")) {
+      const all = [...svg.querySelectorAll(".b[tabindex]")];
+      if (all.length && !all.some((b) => b === document.activeElement)) all.forEach((b, i) => b.setAttribute("tabindex", i === all.length - 1 ? 0 : -1));
+    }
+  }
+  document.addEventListener("keydown", (e) => {
+    const now = document.activeElement.closest(".b[tabindex]");
+    if (!now) return;
+    const all = [...now.ownerSVGElement.querySelectorAll(".b[tabindex]")], i = all.indexOf(now);
+    const to = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: all.length - 1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    if (!all[to]) return;
+    now.setAttribute("tabindex", -1);
+    all[to].setAttribute("tabindex", 0);
+    all[to].focus();
+  });
+  bars();
+
   function every(ms, fn) {
     const run = async () => {
-      if (!document.hidden) await fn().then(() => online(true), () => online(false));
+      if (!document.hidden && !paused) await fn().then(() => online(true), () => online(false));
       setTimeout(run, ms);
     };
     run();
   }
+  // Sesi hampir habis: beri tahu lima menit sebelumnya, dan cukup satu tombol untuk memperpanjang.
+  const ending = document.getElementById("ending");
+  if (ending) {
+    const arm = (left) => {
+      ending.hidden = true;
+      setTimeout(() => { ending.hidden = false; }, Math.max(0, (left - 300) * 1000));
+    };
+    ending.querySelector("button").addEventListener("click", async () => {
+      const r = await fetch("/extend", { method: "POST", body: new URLSearchParams({ csrf: ending.dataset.csrf }) });
+      if (r.ok && !r.redirected) arm((await r.json()).left); else location.reload();
+    });
+    arm(+ending.dataset.left);
+  }
+  if (!pill) return;
   pill.hidden = false;
+  pill.addEventListener("click", () => { paused = !paused; label(); });
   online(true);
   if (figs.length) every(2000, live);
   setTimeout(() => every(15000, refresh), 15000);

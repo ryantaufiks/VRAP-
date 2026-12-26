@@ -1,6 +1,7 @@
 [Unit]
 Description=VRAP: web dashboard (127.0.0.1:8470)
-ConditionPathExists=/var/lib/vrap-web/auth.json
+Wants=vrap-manager.socket
+After=vrap-manager.socket
 
 [Service]
 User=vrap-web

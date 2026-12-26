@@ -28,7 +28,7 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,t
 th{font-weight:500;color:#5b616e;font-size:.87rem}td{overflow-wrap:anywhere}td:first-child{overflow-wrap:normal}tr{break-inside:avoid}thead{display:table-header-group}
 ul{margin:0;padding-left:1.1rem}footer{margin-top:2.2rem;padding-top:.9rem;border-top:1px solid #dfe2e8;break-inside:avoid}
 .nb{white-space:nowrap}
-@media screen and (max-width:560px){.hist thead{display:none}.hist tr{display:block;padding:.7rem 0;border-bottom:1px solid #dfe2e8}.hist td{display:block;padding:.1rem 0;border:0}}
+@media screen and (max-width:560px){h1 .nb{white-space:normal}.hist thead{display:none}.hist tr{display:block;padding:.7rem 0;border-bottom:1px solid #dfe2e8}.hist td{display:block;padding:.1rem 0;border:0}}
 @page{size:A4;margin:16mm 15mm}@media print{body{max-width:none;padding:0;font-size:10.5pt}}""".replace("\n", "")
 
 
@@ -54,7 +54,7 @@ def span(seconds):
 
 
 def table(head, rows, kind=""):
-    return (f"<table class='{kind}'><thead><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr></thead><tbody>"
+    return (f"<table class='{kind}'><thead><tr>" + "".join(f"<th scope=col>{h}</th>" for h in head) + "</tr></thead><tbody>"
             + "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows) + "</tbody></table>")
 
 
@@ -77,7 +77,7 @@ def render(reports, brand=None, client=None, now=None):
         lead += " " + _("Titik pulih di bawah ini lebih lama, dan sudah lulus uji.")
     parts = [f"<!DOCTYPE html><html lang={lang.get()}><meta charset=utf-8><meta name=viewport content='width=device-width'>"
              f"<title>{_('Bukti pemulihan')}: {title}</title><style>{CSS}</style>",
-             f"<div class=top><b>{maker}</b><span class=mut>{_('Laporan bukti pemulihan backup')}</span></div>",
+             f"<header class=top><b>{maker}</b><span class=mut>{_('Laporan bukti pemulihan backup')}</span></header><main>",
              f"<div class='sum {e(last['verdict'])}'><span class=small>{_('Backup terbaru yang diuji:')}</span> {verdict(last)}<h1>"
              + (_("Data {client} bisa dipulihkan ke {time}", client=title, time=f"<span class=nb>{at(clean['backup_time'])}</span>") if clean
                 else _("Belum ada backup {client} yang terbukti bisa dipulihkan", client=title)) + f"</h1><p>{lead}</p>"]
@@ -123,7 +123,7 @@ def render(reports, brand=None, client=None, now=None):
     if len(reports) > len(listed):
         parts.append(f"<p class='mut small'>{_('{n} uji lain yang lebih lama tidak ditampilkan.', n=len(reports) - len(listed))}</p>")
     contact = f" {_('Kontak: {contact}.', contact=e(brand['contact']))}" if brand.get("contact") else ""
-    parts.append(f"<footer class='mut small'><p>{_('Disusun oleh {maker} pada {time}.', maker=maker, time=at(now))}{contact}</p><p>"
+    parts.append(f"</main><footer class='mut small'><p>{_('Disusun oleh {maker} pada {time}.', maker=maker, time=at(now))}{contact}</p><p>"
                  + _("Waktu pulih diukur di server backup. Memulihkan ke mesin Anda bisa lebih lama, tergantung jaringan dan mesinnya.") + "</p><p>"
                  + _("LULUS berarti data pulih dan tidak ada sinyal yang dikenal, bukan jaminan bebas malware.") + "</p><p>"
                  + _("Dibuat dengan VRAP, Verified Recovery Automation Platform.") + "</p></footer></html>")

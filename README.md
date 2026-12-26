@@ -217,8 +217,10 @@ second server are not: on S3, add a lifecycle rule that deletes objects after th
 
 ## Web dashboard
 
-    sudo vrap-server dashboard-password      # shown once, save it
-    sudo systemctl start vrap-publish vrap-dashboard
+    sudo vrap-server user-add you@example.com --name "Your Name" --role owner
+
+Open the dashboard, choose "Set up your account", and enter the setup code from that command. You then create your own password and
+connect an authenticator app on your phone. The owner adds everyone else from the page "Users and roles".
 
 The dashboard can only be opened from the server itself (`127.0.0.1:8470`). From your laptop, use an SSH tunnel and then open
 http://127.0.0.1:8470:
@@ -228,14 +230,37 @@ http://127.0.0.1:8470:
 For access through a domain, set up an HTTPS reverse proxy (such as Caddy or nginx) on the same server that forwards to
 `127.0.0.1:8470` and sends `X-Forwarded-Proto: https`. Never expose it over plain HTTP.
 
-- Available in English and Indonesian. The button at the top right switches the language for that browser only.
-- Read only: no button changes the server. Client data is published every minute, and an open page updates itself.
+- Available in English and Indonesian. The link at the bottom of the menu switches the language for that browser only.
+- No button changes the backup server. Only accounts can be managed here. Client data is published every minute, and an open page updates itself.
 - The "Server activity now" charts (incoming data, processor, memory) refresh every 2 seconds and keep the last 5 minutes.
   They cover the whole server, not each client. "Incoming data" counts all network traffic, not only backups.
 - The forecast of when the disk fills up appears after 4 days, based on the last 30 days. Client sizes are measured hourly.
-- It runs as the user `vrap-web`, which cannot read keys or backups.
-- One password for the operator; there are no per-client accounts yet. Do not give this password to clients.
-- Creating a new password signs out every session. The password is not part of the recovery kit.
+- The web page runs as the user `vrap-web`, which cannot read keys, backups, accounts or the status summary. It asks a separate service,
+  `vrap-manager`, which checks the permissions and has no network access.
+- Every page is checked against WCAG 2.2 AA with axe-core and by keyboard, in light and dark, down to 320 pixels wide. This is our own
+  check, not an outside certification.
+
+### People and permissions
+
+| | Owner | Engineer | Auditor | Client user |
+|---|---|---|---|---|
+| Status and reports | all clients | assigned | assigned | own company |
+| Audit log | all | assigned clients | assigned clients | no |
+| State of the server | yes | no | no | no |
+| Manage people | yes | no | no | no |
+| Open files in a backup, delete backups | nobody | nobody | nobody | nobody |
+
+Engineer and auditor see the same for now. When settings move to the dashboard, only the engineer will be able to change them.
+
+- There is exactly one owner. Clients that are not assigned to a person are hidden, including their names.
+- Everyone needs a password of at least 12 characters and a 6-digit code. Five wrong attempts lock the account for 15 minutes.
+- Each person gets 8 recovery codes. One replaces the phone, once. Sessions end after 12 hours.
+- Lost password or phone: the owner uses "Reset account". For the owner: `sudo vrap-server user-reset you@example.com`.
+- The audit log records sign-ins, refused attempts, changes from the dashboard and from the terminal, and suspect or failed backups.
+  `sudo vrap-server audit --verify` finds entries that were changed or removed in the middle. It cannot detect removal of the newest
+  entries, or a full rewrite by someone with root access to the server.
+- Accounts are not part of the recovery kit. After rebuilding a server, run `user-add` again.
+- Upgrading from 0.12 or older: the single dashboard password no longer works. Run `user-add` once.
 
 Demo with sample data, without installing anything: `./demo.sh`, or `vrap-server dashboard --demo`.
 
@@ -289,6 +314,8 @@ Then install it. This command sends a test message, and only saves the settings 
 | `sudo systemctl start vrap-verify` | Run recovery tests now (runs hourly) |
 | `sudo vrap-server report shop-a --out report.html` | Export the evidence report (add `--lang id` for Indonesian) |
 | `sudo vrap-server renew-client shop-a --out FILE` | New enrollment for a replacement machine or a leaked agent password |
+| `sudo vrap-server users`, `user-add`, `user-reset`, `user-remove` | People who can sign in to the dashboard |
+| `sudo vrap-server audit [--verify]` | Show the audit log, or check it for changes |
 | `sudo vrap-agent restore` | List backups, or restore one when given an ID |
 | `sudo vrap-agent status` | Result of the last backup |
 

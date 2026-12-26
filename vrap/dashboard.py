@@ -1,9 +1,9 @@
-"""Dashboard web, hanya baca.
+"""Dashboard web.
 
-Berjalan sebagai pengguna vrap-web yang tidak punya akses ke kunci maupun backup. Isinya hanya ringkasan
-yang diterbitkan `vrap-server publish`, jadi celah di halaman web tidak membuka data klien.
+Berjalan sebagai pengguna vrap-web yang tidak bisa membaca kunci, backup, ringkasan, maupun daftar pengguna. Semua data dan
+izin diminta ke `vrap-server manager` lewat soket, dan yang diterima hanya klien yang boleh dilihat orang yang sedang masuk.
 """
-import hashlib, hmac, json, math, secrets, statistics, threading, time
+import hashlib, hmac, json, math, statistics, threading, time
 from collections import deque
 from html import escape
 from http.cookies import CookieError, SimpleCookie
@@ -11,11 +11,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote
 
+from . import manager, pages
+from .accounts import Refused
 from .i18n import LANGS, _, lang, message
+from .pages import WHO, page
 from .report import render, ts
 
 STALE = 300  # ringkasan diterbitkan tiap menit; lebih tua dari ini berarti penerbitnya mati
-SESSION = 12 * 3600
 # status: (urutan, kelas, simbol, label, penjelasan)
 STATES = {
     "GAGAL": (0, "crit", "×", "Gagal pulih", "Backup terbaru tidak pulih dengan benar. Buka rincian untuk melihat pemeriksaan yang gagal."),
@@ -30,6 +32,7 @@ COPY = {"OK": ("good", "✓", "Terlindungi"), "TANPA KUNCI": ("warn", "!", "Tida
 PLACES = {"folder": "Lokal", "server": "Server kedua", "s3": "Cloud"}
 
 CSS, JS = (Path(__file__).with_name(f"dashboard.{x}").read_text() for x in ("css", "js"))
+FONT = Path(__file__).with_name("doto.woff2").read_bytes()  # angka dan nama saja; lisensi OFL ikut di paket
 DAY = 86400
 VERDICTS = ("LULUS", "CURIGA", "GAGAL")
 e = lambda v: escape(str(v))
@@ -90,32 +93,9 @@ def duration(v):
     return _("{n} detik", n=number(v)) if v < 120 else _("{n} menit", n=number(v / 60))
 
 
-def switch():
-    """Tautan ke bahasa lain; alamat halamannya tetap sama."""
-    return "".join(f"<a class=btn href='?lang={k}' lang={k} hreflang={k}>{v}</a>" for k, v in LANGS.items() if k != lang.get())
-
-
-def page(title, body, demo=False, user=True):
-    out = switch() + ("" if demo or not user else f"<form method=post action=/logout><button>{_('Keluar')}</button></form>")
-    pill = f"<span class=pill id=live hidden data-on='{_('Live')}' data-off='{_('Terputus')}'><i></i><span></span></span>"
-    head = f"<header><a href='/'><b>VRAP</b> <span class='mut hide'>Verified Recovery</span></a><span class=sp></span>{pill}{out}</header>" if user else ""
-    return (f"<!DOCTYPE html><html lang={lang.get()}><head><meta charset=utf-8><meta name=viewport content='width=device-width'>"
-            + ("<noscript><meta http-equiv=refresh content=60></noscript><script src=/app.js defer></script>" if user else "") +
-            f"<title>{e(title)} · VRAP</title><link rel=stylesheet href=/style.css></head><body>"
-            + (f"<div class=demo>{_('DATA CONTOH: semua klien dan angka di halaman ini fiktif')}</div>" if demo else "")
-            + head + f"<main>{body}</main></body></html>")
-
-
 def fresh(name, html, cls="card pad"):
     """Bagian yang diganti di tempat oleh dashboard.js saat isinya berubah."""
     return f"<section class='{cls}' id={name} data-fresh>{html}</section>"
-
-
-def login_page(error=""):
-    return page(_("Masuk"), f"<form class='card login' method=post action=/login><h1>{_('Masuk ke VRAP')}</h1>"
-                + (f"<p role=alert>{e(error)}</p>" if error else "") +
-                f"<label>{_('Sandi dashboard')}<input type=password name=password autocomplete=current-password required autofocus></label>"
-                f"<button>{_('Masuk')}</button></form><p class=lang>{switch()}</p>", user=False)
 
 
 def stale_note(d, now):
@@ -134,6 +114,8 @@ def actions(d, cl, now):
             clean = c["clean"]
             h.append(note(kind, mark, f"<a href='/client/{e(c['name'])}'><b>{e(c['name'])}</b></a>: {_(label).lower()}. {_(why)}" + (
                 "<br><span class='mut small'>" + _("Titik bersih terakhir: {id}, {ago}.", id=e(clean["id"]), ago=ago(clean["backup_time"], now)) + "</span>" if clean else "")))
+    if "disk" not in d:  # bukan pemilik: hanya kondisi kliennya sendiri
+        return h
     if d.get("notify") == "GAGAL":
         h.append(note("crit", "×", _("<b>Notifikasi gagal terkirim.</b> Peringatan tidak sampai ke Anda. Periksa layanan <code>vrap-notify</code>.")))
     free = d["disk"]["free"] / d["disk"]["total"]
@@ -284,14 +266,15 @@ def overview(d, now, demo=False):
     hero = (f"<div><div class='ratio num' aria-hidden=true>{ok}<span>/{len(cl)}</span></div><h1>{title}</h1>"
             f"<p class='mut small'>{_('Diperbarui {ago}', ago=ago(d['generated'], now))}</p></div><div><div class=fleet>"
             + "".join(f"<a class={STATES[c['state']][1]} href='/client/{e(c['name'])}' title='{e(c['name'])}: {_(STATES[c['state']][3])}' "
-                      f"aria-label='{e(c['name'])}: {_(STATES[c['state']][3])}'>{STATES[c['state']][2]}</a>" for c in cl)
+                      f"aria-label='{e(c['name'])}: {_(STATES[c['state']][3])}'><span aria-hidden=true>{STATES[c['state']][2]}</span></a>" for c in cl)
             + "</div><div class=key>" + "".join(f"<span class=st>{icon(v[1], v[2])}{n} {_(v[3]).lower()}</span>" for k, v, n in seen if n) + "</div></div>")
     todo = actions(d, cl, now)
     n = len(todo)
     h = [fresh("stale", stale_note(d, now), ""), "<div class=row>", fresh("hero", hero, "card pad hero s6"), fresh("tiles", tiles(d, cl, now), "tiles s6"), "</div><div class=row>",
          fresh("todo", f"<div class=head><h2>{_('Perlu ditindak')}</h2><span class='mut small'>{_('{n} hal', n=n) if n else ''}</span></div>" + (
              "".join(todo) or note("good", "✓", _("Tidak ada yang perlu ditindak sekarang."))), "card pad s12"), "</div>"]
-    h += ["<div class=row><div class=s8>", live_panel(), "</div>", fresh("storage", storage(d), "card pad s4"), "</div>"]
+    if "disk" in d:
+        h += ["<div class=row><div class=s8>", live_panel(), "</div>", fresh("storage", storage(d), "card pad s4"), "</div>"]
     if cl:
         legend = "".join(badge(*STATES[v][1:4]) for v in VERDICTS)
         h += ["<div class=row>", fresh("days", f"<div class=head><h2>{_('Hasil uji pulih per hari')}</h2><span class='mut small'>{_('30 hari terakhir')}</span></div>"
@@ -366,11 +349,11 @@ def detail(d, c, now, demo=False):
     why = _(STATES[c["state"]][4])
     if c["state"] == "TERLAMBAT" and rs and rs[-1]["verdict"] != "LULUS":
         why += _(" Hasil uji terakhirnya juga bermasalah: {label}.", label=_(STATES[rs[-1]["verdict"]][3]).lower())
-    hero = (f"<div><h1>{name}</h1>{state_badge(c['state'])}<p>{why}</p></div><div><span class='mut small'>{_('Titik pulih bersih yang disarankan')}</span><h1 class=num>"
-            + (ts(clean["backup_time"]) + "</h1><p class='mut small'>" + _("{ago}, ID {id}, pulih dalam {n} saat diuji", ago=ago(clean["backup_time"], now), id=e(clean["id"]),
+    hero = (f"<div><h1>{name}</h1>{state_badge(c['state'])}<p>{why}</p></div><div><span class='mut small'>{_('Titik pulih bersih yang disarankan')}</span><p class='h1 num'>"
+            + (ts(clean["backup_time"]) + "</p><p class='mut small'>" + _("{ago}, ID {id}, pulih dalam {n} saat diuji", ago=ago(clean["backup_time"], now), id=e(clean["id"]),
                                                                     n=duration(clean["rto_seconds"])) + "</p>"
                + f"<p class=small>{_('Pulihkan di server klien:')} <code>vrap-agent restore {e(clean['id'])}</code></p>"
-               if clean else f"{_('Tidak ada')}</h1><p class='mut small'>{_('Belum ada backup yang lulus uji.')}</p>") + "</div>")
+               if clean else f"{_('Tidak ada')}</p><p class='mut small'>{_('Belum ada backup yang lulus uji.')}</p>") + "</div>")
     v = rs[-1]["rto_seconds"] if rs else 0
     left = c["last_backup"] + c["max_age_hours"] * 3600 - now if c["last_backup"] else 0
     facts = (tile(_("Backup terakhir"), ago(c["last_backup"], now), _("backup berikutnya paling lambat {n} jam lagi", n=int(left // 3600)) if left > 0
@@ -385,7 +368,7 @@ def detail(d, c, now, demo=False):
     h.append(fresh("rows", row_trends(rs), ""))
     if rs:
         t = [f"<div class='head pad'><h2>{_('Riwayat uji pulih')}</h2><a class=btn href='/client/{name}/report'>{_('Unduh laporan bukti')}</a></div>"
-             "<div class=scroll><table class=top><thead><tr>" + _("<th>Backup diterima<th>Hasil<th>Waktu pulih<th>Pemeriksaan<th>Temuan") + "</tr></thead><tbody>"]
+             "<div class=scroll role=region aria-label='" + _('Riwayat uji pulih') + "' tabindex=0><table class=top><thead><tr>" + _("<th>Backup diterima<th>Hasil<th>Waktu pulih<th>Pemeriksaan<th>Temuan") + "</tr></thead><tbody>"]
         for r in rs[::-1]:
             found = r["problems"] + r["signals"]
             passed = sum(bool(x["ok"]) for x in r["checks"])
@@ -472,7 +455,7 @@ def demo_data():
         clean = [r for r in rs if r["verdict"] == "LULUS"]
         return {"name": name, "state": state or (verdicts[-1] if verdicts else "BELUM ADA BACKUP"), "last_backup": rs[-1]["backup_time"] if rs else None,
                 "snapshots": len(rs), "max_age_hours": 26, "rto_target": rto, "clean": clean[-1] if clean else None, "copy": copy,
-                "copies": {} if copy == "TIDAK ADA" else {"folder": "TANPA KUNCI", "s3": copy}, "size": gb * 1e9, "reports": rs}
+                "copies": {} if copy == "TIDAK ADA" else {"folder": "TANPA KUNCI", "s3": copy}, "size": gb * 1e9, "reports": rs, "days": day_counts(rs, now)}
     L = "LULUS"
     cl = [client("demo-clinic", [L] * 29 + ["CURIGA"], 212, age=1.2, gb=184), client("demo-retail", [L] * 24, 64, age=3.6, gb=42.5),
           client("demo-logistics", [L] * 11 + ["GAGAL"] + [L] * 9, 388, age=5.1, gb=231), client("demo-hotel", [L] * 16, 95, "TERLAMBAT", 53, gb=76),
@@ -483,20 +466,15 @@ def demo_data():
             "days": day_counts([r for c in cl for r in c["reports"]], now)}
 
 
-def digest(password):
-    # Sandi dibuat acak 144 bit oleh vrap-server, jadi hash lambat tidak menambah perlindungan.
-    return hashlib.sha256(password.encode()).hexdigest()
-
-
 class Handler(BaseHTTPRequestHandler):
     server_version, sys_version, timeout = "VRAP", "", 15
 
     def send(self, code, body, kind="text/html; charset=utf-8", style="'self'", script="'self'", **headers):
-        raw = body.encode()
+        raw = body if isinstance(body, bytes) else body.encode()
         self.send_response(code)
         for k, v in {"Content-Type": kind, "Content-Length": len(raw), "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
                      "Referrer-Policy": "same-origin", "X-Frame-Options": "DENY", "Content-Security-Policy":
-                     f"default-src 'none'; style-src {style}; script-src {script}; connect-src {script}; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"}.items():
+                     f"default-src 'none'; style-src {style}; script-src {script}; connect-src {script}; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"}.items():
             self.send_header(k, str(v))
         for k, v in headers.items():
             self.send_header(k.replace("_", "-"), v)
@@ -509,16 +487,20 @@ class Handler(BaseHTTPRequestHandler):
         except (KeyError, CookieError):
             return ""
 
-    def auth(self):
-        """Hash sandi yang berlaku sekarang; mengganti sandi langsung mematikan semua sesi lama."""
-        return json.loads((self.server.web / "auth.json").read_text())["sha256"]
+    def ask(self, op, **a):
+        return self.server.ask(op, token=self.token(), **a)
 
-    def logged_in(self):
+    def identify(self):
+        """Siapa yang membuka halaman ini, menurut pengelola; None bila belum masuk."""
         if self.server.demo:
-            return True
-        with self.server.mutex:
-            until, h = self.server.sessions.get(self.token(), (0, ""))
-        return until > time.time() and hmac.compare_digest(h, self.auth())
+            return DEMO
+        if not self.token():
+            return None
+        try:
+            me = self.ask("me")
+        except Refused:
+            return None
+        return me | {"csrf": pages.csrf(self.token()), "left": me["until"] - time.time()}
 
     def cookie(self, value, age):
         secure = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" else ""
@@ -527,14 +509,17 @@ class Handler(BaseHTTPRequestHandler):
     def handle_safely(self, fn):
         chosen = self.token("lang")
         lang.set(chosen if chosen in LANGS else self.server.lang)
+        WHO.set(None)
         try:
             fn()
         except ConnectionError:
             pass
+        except Refused:  # sesi habis di tengah permintaan
+            self.go("/login")
         except (OSError, ValueError, KeyError) as x:
             self.log_error("%r", x)
             self.send(503, page(_("Belum siap"), _("<h1>Data belum tersedia</h1><p>Ringkasan belum diterbitkan. Tunggu satu menit, lalu "
-                                                       "periksa layanan <code>vrap-publish</code> di server.</p>"), user=False))
+                                                       "periksa layanan <code>vrap-manager</code> dan <code>vrap-publish</code> di server.</p>"), user=False))
 
     def do_GET(self):
         self.handle_safely(self.get)
@@ -542,28 +527,63 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self.handle_safely(self.post)
 
+    def missing(self):
+        self.send(404, page(_("Tidak ditemukan"), _("<h1>Halaman tidak ditemukan</h1><p><a href='/'>Kembali ke semua klien</a></p>"), self.server.demo))
+
+    def go(self, where, **headers):
+        self.send(303, "", Location=where, **headers)
+
     def get(self):
-        path = unquote(self.path.split("?")[0])
+        path, _sep, query = self.path.partition("?")
+        path, q = unquote(path), {k: v[0] for k, v in parse_qs(query).items()}
         if path == "/style.css":
             return self.send(200, CSS, "text/css")
         if path == "/app.js":
             return self.send(200, JS, "text/javascript; charset=utf-8")
-        want = parse_qs(self.path.partition("?")[2]).get("lang", [""])[0]
-        if want in LANGS:  # lstrip dan quote: alamat tujuan tidak pernah bisa menunjuk ke situs lain
-            return self.send(303, "", Location="/" + quote(path.lstrip("/")),
-                             Set_Cookie=f"lang={want}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000")
-        if not self.logged_in():
-            return self.send(200, login_page()) if path == "/login" else self.send(303, "", Location="/login")
-        srv, now = self.server, time.time()
-        if path == "/login":
-            return self.send(303, "", Location="/")
+        if path == "/doto.woff2":
+            return self.send(200, FONT, "font/woff2")
+        if q.get("lang") in LANGS:  # lstrip dan quote: alamat tujuan tidak pernah bisa menunjuk ke situs lain
+            return self.go("/" + quote(path.lstrip("/")), Set_Cookie=f"lang={q['lang']}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000")
+        srv, now, me = self.server, time.time(), self.identify()
+        WHO.set(me)
+        if me is None:
+            if path == "/login":
+                return self.send(200, pages.signin())
+            return self.send(200, pages.setup()) if path == "/setup" else self.go("/login")
+        if path in ("/login", "/setup", "/login/code", "/setup/finish"):
+            return self.go("/")
         if path == "/live.json":
-            return self.send(200, json.dumps(srv.live.data(now)), "application/json")
-        d = demo_data() if srv.demo else json.loads((srv.web / "data.json").read_text())
-        if path == "/":
-            return self.send(200, overview(d, now, srv.demo))
+            return self.send(200, json.dumps(srv.live.data(now)), "application/json") if me["role"] == "owner" else self.send(404, "[]", "application/json")
         parts = path.split("/")
-        c = next((c for c in d["clients"] if parts[1:3] == ["client", c["name"]]), None)
+        if path == "/" or parts[1] == "client" and len(parts) in (3, 4):
+            return self.client_pages(parts, now)
+        if srv.demo:
+            return self.missing()
+        try:
+            if path == "/account":
+                return self.send(200, pages.account(me))
+            if path == "/audit":
+                return self.send(200, pages.audit(self.ask("audit", person=q.get("person", ""), client=q.get("client", ""), failed=q.get("failed", "")), q))
+            if path == "/users":
+                return self.send(200, pages.users(self.ask("users")))
+            if path in ("/users/new", "/users/edit"):
+                d = self.ask("users")
+                u = next((u for u in d["users"] if u["email"] == q.get("email")), None)
+                if path == "/users/new" or u:
+                    return self.send(200, pages.person(d["known"], u, new=path == "/users/new"))
+        except Refused:
+            pass  # tidak diizinkan dijawab sama seperti tidak ada
+        self.missing()
+
+    def client_pages(self, parts, now):
+        srv, name = self.server, parts[2] if len(parts) > 2 else ""
+        try:
+            d = demo_data() if srv.demo else self.ask("client", name=name) if name else self.ask("data")
+        except Refused:
+            return self.missing()
+        if parts == ["", ""]:
+            return self.send(200, overview(d, now, srv.demo))
+        c = next((c for c in d["clients"] if c["name"] == name), None)
         if c and len(parts) == 3:
             return self.send(200, detail(d, c, now, srv.demo))
         if c and parts[3:] == ["report"] and c["reports"]:
@@ -575,39 +595,113 @@ class Handler(BaseHTTPRequestHandler):
                 html = html.replace("<h1>", "<h1>" + _("DATA CONTOH. "), 1)
             return self.send(200, html, style="'unsafe-inline'", script="'none'",
                              Content_Disposition=f'attachment; filename="{_("laporan")}-{c["name"]}.html"')
-        self.send(404, page(_("Tidak ditemukan"), _("<h1>Halaman tidak ditemukan</h1><p><a href='/'>Kembali ke semua klien</a></p>"), srv.demo))
+        self.missing()
 
     def post(self):
-        srv = self.server
         size = self.headers.get("Content-Length", "")
-        if not size.isdecimal() or int(size) > 4096:
+        if not size.isdecimal() or int(size) > 16384:
             self.close_connection = True
             return self.send(413, "")
         form = parse_qs(self.rfile.read(int(size)).decode("utf-8", "replace"))
-        if self.path == "/logout":
-            with srv.mutex:
-                srv.sessions.pop(self.token(), None)
-            return self.send(303, "", Location="/login", Set_Cookie=self.cookie("", 0))
-        if self.path != "/login" or srv.demo:
+        f = {k: v[0] for k, v in form.items()}
+        if self.server.demo:
             return self.send(404, "")
-        want = self.auth()
-        if not hmac.compare_digest(digest(form.get("password", [""])[0].strip()), want):
-            self.log_message("sign-in failed")
-            return self.send(401, login_page(_("Sandi salah. Buat sandi baru dengan: sudo vrap-server dashboard-password")))
-        token, now = secrets.token_urlsafe(32), time.time()
-        with srv.mutex:
-            srv.sessions = {k: v for k, v in srv.sessions.items() if v[0] > now} | {token: (now + SESSION, want)}
-        self.send(303, "", Location="/", Set_Cookie=self.cookie(token, SESSION))
+        me = self.identify()
+        WHO.set(me)
+        if self.path == "/login":
+            try:
+                return self.send(200, pages.second(self.ask("login", email=f.get("email", ""), password=f.get("password", ""))["pending"]))
+            except Refused as x:
+                WHO.set(None)
+                return self.send(401, pages.signin(str(x), f.get("email", "")))
+        if self.path == "/login/code":
+            try:
+                return self.enter(self.ask("code", pending=f.get("pending", ""), code=f.get("code", "")))
+            except Refused as x:
+                return self.send(401, pages.signin(str(x)) if str(x) == "again" else pages.second(f.get("pending", ""), str(x)))
+        if self.path in ("/setup", "/setup/finish"):
+            return self.prepare(f)
+        if me is None:
+            return self.go("/login")
+        if not hmac.compare_digest(f.get("csrf", ""), me["csrf"]):
+            return self.send(403, "")
+        if self.path == "/logout":
+            self.ask("logout")
+            return self.go("/login", Set_Cookie=self.cookie("", 0))
+        if self.path == "/extend":
+            age = self.ask("extend")["age"]
+            return self.send(200, json.dumps({"left": age}), "application/json", Set_Cookie=self.cookie(self.token(), age))
+        if self.path in ("/account/password", "/account/codes"):
+            return self.own(self.path.rpartition("/")[2], f, me)
+        if self.path in ("/users/new", "/users/edit", "/users/reset", "/users/remove"):
+            return self.people(self.path.rpartition("/")[2], f, form.get("clients", []))
+        self.send(404, "")
+
+    def enter(self, got, body=None):
+        c = self.cookie(got["token"], got["age"])
+        return self.send(200, body, Set_Cookie=c) if body else self.go("/", Set_Cookie=c)
+
+    def prepare(self, f):
+        WHO.set(None)
+        code, who = f.get("setup", ""), None
+        try:
+            who = self.ask("setup_start", setup=code)
+            if self.path == "/setup":
+                return self.send(200, pages.setup_form(code, who))
+            if f.get("password") != f.get("again"):
+                raise Refused("repeat")
+            got = self.ask("setup_finish", setup=code, password=f.get("password", ""), code=f.get("code", ""))
+        except Refused as x:
+            return self.send(400, pages.setup_form(code, who, str(x)) if who and str(x) not in ("setup", "locked") else pages.setup(str(x)))
+        self.enter(got, pages.codes(got["codes"], True))
+
+    def own(self, what, f, me):
+        try:
+            if what == "codes":
+                return self.send(200, pages.codes(self.ask("codes", confirm=f.get("confirm", ""))["codes"], False))
+            if f.get("password") != f.get("again"):
+                raise Refused("repeat")
+            got = self.ask("password", confirm=f.get("confirm", ""), password=f.get("password", ""))
+        except Refused as x:
+            return self.send(400, pages.account(me, str(x), what))
+        WHO.set(me | {"csrf": pages.csrf(got["token"])})  # sesi baru, jadi formulirnya juga harus memakai penanda baru
+        self.enter(got, pages.account(me, done=_("Sandi sudah diganti. Perangkat lain sudah keluar.")))
+
+    def people(self, what, f, clients):
+        try:
+            d = self.ask("users")
+        except Refused:
+            return self.missing()
+        u = next((u for u in d["users"] if u["email"] == f.get("email")), None)
+        if what != "new" and not u:
+            return self.missing()
+        typed = {"email": f.get("email", ""), "name": f.get("name", ""), "role": f.get("role", ""), "clients": clients, "until": None}
+        try:
+            if what in ("new", "edit"):
+                try:
+                    typed["until"] = pages.until_value(f.get("until", ""))
+                except (ValueError, OverflowError):
+                    raise Refused("until")
+            got = self.ask({"new": "user_add"}.get(what, "user_" + what), confirm=f.get("confirm", ""), **typed)
+        except Refused as x:
+            shown = typed if what in ("new", "edit") else u
+            return self.send(400, pages.person(d["known"], shown, str(x), what if what in ("reset", "remove") else "save", new=what == "new"))
+        if "code" in got:
+            return self.send(200, pages.invite(typed["name"] or u["name"], got["code"]))
+        self.go("/users")
 
 
-def create(web, port, demo=False, language="en"):
+DEMO = {"name": "Sample owner", "email": "owner@example.com", "role": "owner", "clients": [], "csrf": "", "left": 0}
+
+
+def create(port, demo=False, language="en", ask=manager.ask):
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)  # sengaja lokal saja; lihat README untuk akses jarak jauh
-    srv.web, srv.demo, srv.lang, srv.sessions, srv.mutex, srv.live = web, demo, language, {}, threading.Lock(), Live(demo)
+    srv.ask, srv.demo, srv.lang, srv.live = ask, demo, language, Live(demo)
     return srv
 
 
-def serve(web, port, demo=False, language="en"):
-    srv = create(web, port, demo, language)
+def serve(port, demo=False, language="en"):
+    srv = create(port, demo, language)
     if not demo:
         threading.Thread(target=srv.live.run, daemon=True).start()
     print(f"Dashboard: http://127.0.0.1:{srv.server_port}" + (" (sample data)" if demo else ""), flush=True)

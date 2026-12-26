@@ -1,0 +1,11 @@
+[Unit]
+Description=VRAP: sign-in and permission checks for the dashboard
+
+[Socket]
+ListenStream=/run/vrap-manager.sock
+SocketUser=vrap
+SocketGroup=vrap-web
+SocketMode=0660
+
+[Install]
+WantedBy=sockets.target

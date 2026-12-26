@@ -80,7 +80,30 @@ class LimitsTest(unittest.TestCase):
         self.assertEqual(r.returncode == 0, ok, r.stderr)
 
     def data(self):
-        return json.loads((self.web / "data.json").read_text())
+        return json.loads((self.state / "data.json").read_text())
+
+    def test_people_and_audit(self):
+        out = self.cli("user-add", "Bos@x.id", "--name", "Bos", "--role", "owner")
+        self.assertRegex(out, r"Setup code: ([0-9a-f]{4}-){3}[0-9a-f]{4}\n")
+        self.assertIn("exactly one owner", self.cli("user-add", "b@x.id", "--name", "B", "--role", "owner", ok=False))
+        self.assertIn("unknown client", self.cli("user-add", "b@x.id", "--name", "B", "--role", "auditor", "--clients", "toko,gamma", ok=False))
+        self.assertIn("--until", self.cli("user-add", "b@x.id", "--name", "B", "--role", "auditor", "--until", "besok", ok=False))
+        self.cli("user-add", "b@x.id", "--name", "B", "--role", "auditor", "--clients", "toko, lain", "--until", "2099-01-31")
+        self.assertRegex(self.cli("users"), r"b@x.id +auditor +no +lain, toko")
+        self.cli("user-remove", "bos@x.id", ok=False)
+        self.cli("user-remove", "bos@x.id", "--force")
+        self.cli("user-reset", "tidak@ada.id", ok=False)
+        self.cli("user-reset", "b@x.id")
+        self.cli("limit", "toko", "--max-gb", 1)
+        self.cli("limit", "toko")  # hanya melihat, tidak dicatat
+        log = self.cli("audit")
+        whats = [x.split("terminal:")[1].split()[1] for x in log.splitlines()]
+        self.assertEqual(whats, ["client_add", "client_add", "user_add", "user_add", "user_remove", "user_reset", "limit"])
+        self.assertIn("OK: 7 entries", self.cli("audit", "--verify"))
+        f = self.state / "audit.jsonl"
+        f.write_text(f.read_text().replace("user_reset", "user_add"))
+        self.assertIn("line 6", self.cli("audit", "--verify", ok=False))
+        self.assertEqual((self.state / "users.json").stat().st_mode & 0o777, 0o600)
 
     def test_greedy_client_is_stopped_alone(self):
         self.send("toko", 3_000_000)

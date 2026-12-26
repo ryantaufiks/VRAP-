@@ -15,8 +15,9 @@ if [ "$1" = configure ]; then
   fi
   if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
-    systemctl enable vrap-server.service vrap-dashboard.service vrap-verify.timer vrap-offsite.timer vrap-prune.timer vrap-publish.timer vrap-notify.timer
-    systemctl restart vrap-server.service vrap-dashboard.service vrap-verify.timer vrap-offsite.timer vrap-prune.timer vrap-publish.timer vrap-notify.timer
+    systemctl enable vrap-manager.socket vrap-server.service vrap-dashboard.service vrap-verify.timer vrap-offsite.timer vrap-prune.timer vrap-publish.timer vrap-notify.timer
+    systemctl stop vrap-manager.socket vrap-manager.service 2>/dev/null || true  # dinyalakan lagi oleh soketnya, dengan kode baru
+    systemctl restart vrap-manager.socket vrap-server.service vrap-dashboard.service vrap-verify.timer vrap-offsite.timer vrap-prune.timer vrap-publish.timer vrap-notify.timer
   fi
   [ -e /var/lib/vrap/server.json ] || echo "Next step: sudo vrap-server init --host NAME_OR_IP"
 fi

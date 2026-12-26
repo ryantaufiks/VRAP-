@@ -3,7 +3,7 @@ import argparse, base64, fcntl, hashlib, ipaddress, json, os, pwd, re, secrets, 
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import dashboard, notify, offsite, retention, stores
+from . import accounts, dashboard, manager, notify, offsite, pages, retention, stores
 from .i18n import LANGS, lang, message, state as word
 from .lab import PG_BIN, restore_in_sandbox
 from .repo import BIN, restic, server_snapshots, server_verify
@@ -111,6 +111,7 @@ def cmd_add_client(a):
     write_json(STATE / "clients" / f"{a.name}.json", c)
     add_login(a.name, password)
     write_enrollment(cfg, a, c, password, canary)
+    audit("client_add", a.name)
     print(f"Client {a.name} registered. Enrollment file: {a.out}\n"
           "It contains secret keys: send it over a secure channel, then delete it once the agent is set up.")
 
@@ -133,6 +134,7 @@ def cmd_renew_client(a):
     password = secrets.token_hex(24)
     add_login(a.name, password)
     write_enrollment(cfg, a, c, password, canary)
+    audit("client_renew", a.name)
     print(f"New enrollment file: {a.out}\nThe old agent password no longer works. The backup encryption key is unchanged.\n"
           "Send it over a secure channel, then delete it once the agent is set up. Also create the recovery kit again.")
 
@@ -239,6 +241,8 @@ def cmd_verify(a):
                     write_json(bfile, inv)
                 write_json(rdir / f"{snap}.json", rep | {"snapshot": snap})
                 print(f"{name} {snap[:8]} {word(rep['verdict'])} (recovered in {rep['rto_seconds']} s)")
+                if rep["verdict"] != "LULUS":
+                    audit("suspect" if rep["verdict"] == "CURIGA" else "failed", name, False, f"backup {snap[:8]}")
                 for p in rep["problems"] + rep["signals"]:
                     print("  -", message(p))
             if snaps:
@@ -316,12 +320,14 @@ def summary(sizes=None):
         c = json.loads((STATE / "clients" / f"{name}.json").read_text())
         state, last, clean = health(name)
         reports = load_reports(name)
+        own = {}
         for day, counts in dashboard.day_counts(reports, now).items():
             days[day] = [a + b for a, b in zip(days.get(day, (0, 0, 0)), counts)]
+            own[day] = counts
         out.append({"name": name, "state": state, "last_backup": last, "clean": clean and brief(clean),
                     "snapshots": len(server_snapshots(STATE / "repos" / name)), "max_age_hours": c["max_age_hours"],
                     "rto_target": c["policy"]["rto_seconds"], "reports": [brief(r) for r in reports[-90:]],
-                    "copy": copy_state(name, off),
+                    "copy": copy_state(name, off), "days": own,
                     "copies": copy_states(name, off), "size": sizes.get(name), "max_gb": c.get("max_gb"), "full": is_full(name, sizes.get(name, 0))})
     disk = shutil.disk_usage(STATE)
     return {"generated": time.time(), "disk": {"free": disk.free, "total": disk.total}, "offsite": bool(off), "kit_ok": kit_ok(),
@@ -350,7 +356,9 @@ def cmd_publish(a):
     sizes = {name: used(name) for name in clients()}
     enforce_limits(sizes)
     record_metrics(sizes)
-    write_private(WEB / "data.json", json.dumps(summary(sizes)), 0o640)
+    write_private(STATE / "data.json", json.dumps(summary(sizes)))
+    for old in ("data.json", "auth.json"):  # sebelum 0.13 ringkasannya bisa dibaca proses web
+        (WEB / old).unlink(missing_ok=True)
 
 
 def cmd_notify_setup(a):
@@ -388,19 +396,80 @@ def cmd_notify(a):
     sys.exit(1 if errors else 0)
 
 
-def cmd_dashboard_password(a):
+def audit(what, client="", ok=True, info=""):
+    """Perubahan lewat terminal ikut dicatat, dengan nama akun yang memakai sudo."""
+    person = os.environ.get("SUDO_USER") or pwd.getpwuid(os.getuid()).pw_name
+    accounts.Audit(STATE).add("VRAP" if what in ("suspect", "failed", "prune") else f"terminal:{person}", what, client, ok, info)
+
+
+def cmd_manager(a):
+    manager.Server(accounts.Manager(STATE, clients, lambda: json.loads((STATE / "data.json").read_text())), a.socket).serve_forever()
+
+
+def account(fn, *args, **kw):
+    says = {"exists": "that email is already registered", "one_owner": "there is always exactly one owner; use user-reset, or user-remove --force first",
+            "email": "invalid email address", "name": "the name is required, at most 80 characters", "client": "unknown client", "one_client": "a client user needs exactly one client",
+            "unknown": "no such person; see: sudo vrap-server users", "until": "--until must be in the future"}
+    try:
+        return fn(*args, **kw)
+    except accounts.Refused as x:
+        die(says.get(str(x), str(x)))
+
+
+def show_code(code):
+    print(f"Setup code: {code}\nValid for 24 hours, works once. Open VRAP Manager, choose 'Set up your account', and enter it there.")
+
+
+def cmd_user_add(a):
     config()
-    password = secrets.token_urlsafe(18)
-    write_private(WEB / "auth.json", json.dumps({"sha256": dashboard.digest(password)}), 0o640)
-    print(f"Dashboard password: {password}\nSave it now; it will not be shown again. All existing sessions were signed out.\n"
-          "Start it: sudo systemctl start vrap-publish vrap-dashboard")
+    until = None
+    if a.until:
+        try:
+            until = pages.until_value(a.until)
+        except ValueError:
+            die("--until needs a date like 2027-01-31")
+    names = [c.strip() for c in (a.clients or "").split(",") if c.strip()]
+    code = account(accounts.Users(STATE).add, a.email, a.name, a.role, names, until, clients())
+    audit("user_add", info=f"{a.email.lower()}, {a.role}: {', '.join(names) or '-'}")
+    show_code(code)
+
+
+def cmd_user_reset(a):
+    config()
+    code = account(accounts.Users(STATE).reset, a.email.lower())
+    audit("user_reset", info=a.email.lower())
+    show_code(code)
+
+
+def cmd_user_remove(a):
+    config()
+    account(accounts.Users(STATE).remove, a.email.lower(), a.force)
+    audit("user_remove", info=a.email.lower())
+    print("Removed. All sessions of this person have ended.")
+
+
+def cmd_users(a):
+    config()
+    print(f"{'EMAIL':<34}{'ROLE':<10}{'READY':<7}CLIENTS")
+    for k, u in sorted(accounts.Users(STATE).all().items()):
+        print(f"{k:<34}{u['role']:<10}{'yes' if 'password' in u else 'no':<7}{'all' if u['role'] == 'owner' else ', '.join(u['clients']) or '-'}")
+
+
+def cmd_audit(a):
+    config()
+    log = accounts.Audit(STATE)
+    if a.verify:
+        bad = log.broken()
+        if bad:
+            die(f"the audit log was changed at line {bad}")
+        return print(f"OK: {len(log.rows())} entries, none changed or missing in between.")
+    for r in log.rows()[-a.last:]:
+        print(f"{ts(r['t'])}  {'ok ' if r['ok'] else 'NO '} {r['who']:<28} {r['what']:<12} {r['client'] or '-':<20} {r['info']}")
 
 
 def cmd_dashboard(a):
-    if not a.demo and not (WEB / "auth.json").exists():
-        die("no password yet; run: sudo vrap-server dashboard-password")
     try:
-        dashboard.serve(WEB, a.port, a.demo, a.lang)
+        dashboard.serve(a.port, a.demo, a.lang)
     except OSError as e:
         die(f"port {a.port} cannot be used: {e.strerror}")
 
@@ -472,6 +541,7 @@ def cmd_accept_copies(a):
     json.dump({"type": "server", "url": base_url(cfg), "user": user, "password": password,
                "cacert": (STATE / "tls.crt").read_text()}, a.out_file, indent=1)
     a.out_file.close()
+    audit("accept", info=a.name)
     print(f"Ready to receive copies from {a.name}. Move {a.out} to the main server, then run there:\n"
           f"sudo vrap-server offsite-setup --server {Path(a.out).name}")
 
@@ -523,6 +593,7 @@ def cmd_offsite_setup(a):
             for p in (STATE / "offsite" / conf["type"]).glob("*.json"):
                 p.unlink()
         write_json(STATE / "offsite.json", confs | {conf["type"]: conf})
+    audit("copy_on", info=conf["type"])
     print({"s3": f"Lock proven: the test object could not be deleted. Copies are locked for {conf.get('retain_days')} days.",
            "server": "Protection proven: the second server refuses deletion. Keep the admin access of the two servers different.",
            "folder": "WARNING: this disk is NOT locked. The copy protects against disk failure, not against an attacker who takes over this server."}[conf["type"]]
@@ -538,6 +609,7 @@ def cmd_offsite_remove(a):
         del confs[a.kind]
         shutil.rmtree(STATE / "offsite" / a.kind, ignore_errors=True)
         write_json(STATE / "offsite.json", confs) if confs else (STATE / "offsite.json").unlink()
+    audit("copy_off", info=a.kind)
     print(f"Stopped copying to {a.kind}. The copies already there were not deleted. Create the recovery kit again.")
 
 
@@ -565,6 +637,8 @@ def cmd_limit(a):
         if not 1 <= full <= daily <= monthly:
             die("--keep must go from small to large, starting at 1 or more")
     write_json(p, c)
+    if a.max_gb is not None or a.keep:
+        audit("limit", a.name, info=f"{c.get('max_gb') or 'no limit'} GB, keep {','.join(map(str, c.get('keep', retention.KEEP)))}")
     size = used(a.name)
     enforce_limits({a.name: size})
     full, daily, monthly = c.get("keep", retention.KEEP)
@@ -651,6 +725,7 @@ def cmd_recovery_kit(a):
     json.dump({"version": 1, "created": time.time(), "files": kit_content()}, a.out_file, indent=1)
     a.out_file.close()
     write_private(STATE / "kit.sha256", kit_digest())
+    audit("kit")
     print(f"Recovery kit saved: {a.out}\nIt unlocks EVERY client backup. Keep it off this server "
           "(for example on an encrypted USB drive in a safe), then delete it here.\nCreate it again whenever a client is added.")
 
@@ -723,6 +798,8 @@ def cmd_branding(a):
     if a.client:
         b["clients"][a.client] = a.client_name
     write_json(STATE / "branding.json", b)
+    if any(v is not None for v in (a.name, a.contact, a.timezone, a.client)):
+        audit("branding", a.client or "")
     print(f"Name:     {b.get('name') or '-'}\nContact:  {b.get('contact') or '-'}\nTimezone: {b['timezone']}")
     for k, v in sorted(b["clients"].items()):
         print(f"Client:   {k} = {v}")
@@ -828,7 +905,23 @@ def main():
     c.add_argument("--config", required=True, help="settings file; see the README for an example")
     s.add_parser("notify", help="send any alerts that are due (used by systemd)")
     s.add_parser("publish", help="refresh the dashboard data (used by systemd)")
-    s.add_parser("dashboard-password", help="create a new web dashboard password")
+    c = s.add_parser("manager", help="check sign-ins and permissions for the dashboard (used by systemd)")
+    c.add_argument("--socket", help=argparse.SUPPRESS)
+    c = s.add_parser("user-add", help="add a person who can sign in to VRAP Manager")
+    c.add_argument("email")
+    c.add_argument("--name", required=True)
+    c.add_argument("--role", choices=accounts.ROLES, required=True, help="owner: exactly one person, sees everything")
+    c.add_argument("--clients", help="clients this person can see, separated by commas")
+    c.add_argument("--until", help="last day this person can sign in, for example 2027-01-31")
+    c = s.add_parser("user-reset", help="new setup code for a lost password or phone")
+    c.add_argument("email")
+    c = s.add_parser("user-remove", help="remove a person")
+    c.add_argument("email")
+    c.add_argument("--force", action="store_true", help="allow removing the owner")
+    s.add_parser("users", help="list the people who can sign in")
+    c = s.add_parser("audit", help="show the audit log")
+    c.add_argument("--last", type=int, default=50, help="number of entries (default: 50)")
+    c.add_argument("--verify", action="store_true", help="check that no entry was changed or removed")
     c = s.add_parser("dashboard", help="run the web dashboard on 127.0.0.1")
     c.add_argument("--port", type=int, default=8470)
     c.add_argument("--lang", choices=LANGS, default="en", help="initial language; visitors can switch it")
@@ -837,7 +930,7 @@ def main():
     a = p.parse_args()
     if a.cmd in ("doctor", "verify", "mssql-setup"):
         enter_lab_profile()
-    if a.cmd not in ("serve", "dashboard"):  # layanan yang menyala terus tidak menyimpan data sementara
+    if a.cmd not in ("serve", "dashboard", "manager"):  # layanan yang menyala terus tidak menyimpan data sementara
         exit_on_signals()
     for arg in ("kit", "credentials", "config", "server"):  # dibaca sebagai pemanggil, sebelum hak root dilepas
         if getattr(a, arg, None):
