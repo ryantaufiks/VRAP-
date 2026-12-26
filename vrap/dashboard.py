@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote
 
-from . import manager, pages
+from . import manager, pages, panels
 from .accounts import Refused
 from .i18n import LANGS, _, lang, message
 from .pages import WHO, page
@@ -70,7 +70,7 @@ def state_mark(state):
 
 
 def note(kind, title, text, link=""):
-    more = f"<a class=btn href='{link}'>{_('Periksa')}</a>" if link else ""
+    more = f"<a class=btn href='{link}'>{_('Buka')}</a>" if link else ""
     return f"<div class=note><div>{mark(kind, title)}<p>{text}</p></div>{more}</div>"
 
 
@@ -113,7 +113,7 @@ def actions(d, cl, now):
     for c in cl:
         if c.get("full"):
             now_.append(note("bad", _("{name} mencapai batas {n} GB", name=e(c["name"]), n=c["max_gb"]),
-                             _("Backup baru ditolak. Periksa pertumbuhannya, lalu naikkan dengan <code>vrap-server limit</code>.")))
+                             _("Backup baru ditolak. Periksa pertumbuhannya, lalu naikkan batasnya di pengaturan klien."), f"/client/{e(c['name'])}/settings"))
     late = [c["name"] for c in cl if c["copy"] == "TERTINGGAL"]
     if late:
         now_.append(note("bad", _("Salinan kedua tertinggal"), _("{names}. Periksa layanan <code>vrap-offsite</code>.", names=e(", ".join(late)))))
@@ -125,9 +125,9 @@ def actions(d, cl, now):
     if cl and not d["kit_ok"]:
         later.append(note("off", _("Recovery kit belum dibuat atau sudah usang"), _("Buat ulang dengan <code>vrap-server recovery-kit</code> dan simpan di luar server.")))
     if cl and d.get("notify") == "TIDAK ADA":
-        later.append(note("off", _("Notifikasi belum disiapkan"), _("Peringatan hanya terlihat di halaman ini. Siapkan dengan <code>vrap-server notify-setup</code>.")))
+        later.append(note("off", _("Notifikasi belum disiapkan"), _("Peringatan hanya terlihat di halaman ini. Siapkan di halaman Notifikasi."), "/notifications"))
     if not cl:
-        later.append(note("off", _("Daftarkan klien pertama"), _("Jalankan di server: <code>sudo vrap-server add-client NAMA --tables TABEL --out FILE</code>")))
+        later.append(note("off", _("Daftarkan klien pertama"), _("Klien mendapat kunci, akun, dan tempat simpan sendiri. Mesinnya lalu disambungkan dengan satu file."), "/clients/new"))
     return now_, later
 
 
@@ -228,8 +228,9 @@ def overview(d, now, demo=False):
     hero = (f"<div class='dot huge' aria-hidden=true>{ok}/{len(cl)}</div><div><h2 class=h1><span class=sr>{_('{n} dari {total}', n=ok, total=len(cl))} </span>"
             f"{_('klien terbukti bisa dipulihkan dari backup terbaru')}</h2>" + (f"<p class=mut>{text}</p>" if text else "") + "</div>" if cl else f"<h2 class=h1>{_('Belum ada klien terdaftar')}</h2>")
     now_, later = actions(d, cl, now)
-    h = [f"<div class=lead><div><h1>{_('Ringkasan')}</h1>", fresh("updated", _("Diperbarui {ago}", ago=ago(d["generated"], now)), "mut"), "</div></div>",
-         fresh("stale", stale_note(d, now), ""), fresh("hero", hero, "card hero"),
+    add = f"<a class='btn pri' href='/clients/new'>{_('Tambah klien')}</a>" if "disk" in d and not demo else ""
+    h = [f"<div class=lead><div><h1>{_('Ringkasan')}</h1>", fresh("updated", _("Diperbarui {ago}", ago=ago(d["generated"], now)), "mut"), f"</div>{add}</div>",
+         fresh("stale", stale_note(d, now), ""), fresh("waiting", panels.waiting(d.get("pending")), ""), fresh("hero", hero, "card hero"),
          fresh("todo", (f"<div class='card pad inv'><h2>{_('Perlu ditindak')}</h2>{''.join(now_)}</div>" if now_ else "")
                + (f"<div class='card pad'><h2>{_('Disarankan')}</h2>{''.join(later)}</div>" if later else "")
                + ("" if now_ or later else f"<div class='card pad'>{mark('ok', _('Tidak ada yang perlu ditindak sekarang.'))}</div>"), "")]
@@ -338,7 +339,10 @@ def detail(d, c, now, demo=False):
              + tile(_("Backup tersimpan"), local(f"{c['snapshots']:,}"), size(c["size"]) if c.get("size") else "")
              + f"<div class='card pad tile'><span class='mut small'>{_('Salinan kedua')}</span><div class=copy>{copies(c)}</div></div>")
     get = f"<a class=btn href='/client/{name}/report'>{_('Unduh laporan bukti')}</a>" if rs else ""
-    h = [f"<p class=small><a href='/'>{_('Semua klien')}</a></p><div class=lead><div><h1>{name}</h1></div>{get}</div>", fresh("stale", stale_note(d, now), ""),
+    if "pending" in d and not demo:  # hanya Pemilik dan teknisi
+        get += f"<a class=btn href='/client/{name}/settings'>{_('Pengaturan')}</a>"
+    h = [f"<p class=small><a href='/'>{_('Semua klien')}</a></p><div class=lead><div><h1>{name}</h1></div><div class=acts>{get}</div></div>", fresh("stale", stale_note(d, now), ""),
+         fresh("waiting", panels.waiting([p for p in d.get("pending", []) if p["client"] == c["name"]]), ""),
          fresh("hero", status, "card pad" + (" inv" if STATES[c["state"]][1] == "bad" else "")), fresh("tiles", facts, "tiles")]
     moved = changed(rs)
     if moved:
@@ -535,6 +539,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/live.json":
             return self.send(200, json.dumps(srv.live.data(now)), "application/json") if me["role"] == "owner" else self.send(404, "[]", "application/json")
         parts = path.split("/")
+        if parts[1] == "client" and parts[3:] == ["settings"] and not srv.demo:
+            try:
+                return self.send(200, panels.client_edit(self.ask("client_get", name=parts[2]), self.waits(parts[2]), done="saved" in q))
+            except Refused:
+                return self.missing()
         if path == "/" or parts[1] == "client" and len(parts) in (3, 4):
             return self.client_pages(parts, now)
         if srv.demo:
@@ -544,6 +553,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, pages.account(me))
             if path == "/audit":
                 return self.send(200, pages.audit(self.ask("audit", person=q.get("person", ""), client=q.get("client", ""), failed=q.get("failed", "")), q))
+            if path == "/reports":
+                return self.send(200, panels.reports(self.ask("data"), done="saved" in q))
+            if path == "/notifications":
+                return self.send(200, panels.notifications(self.ask("notify_get"), done="saved" in q))
+            if path == "/clients/new":
+                return self.send(200, panels.client_new(self.ask("client_form")))
             if path == "/users":
                 return self.send(200, pages.users(self.ask("users")))
             if path in ("/users/new", "/users/edit"):
@@ -553,6 +568,65 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200, pages.person(d["known"], u, new=path == "/users/new"))
         except Refused:
             pass  # tidak diizinkan dijawab sama seperti tidak ada
+        self.missing()
+
+    def waits(self, name):
+        return [p for p in self.ask("client", name=name)["pending"] if p["client"] == name]
+
+    def settings(self, f, form):
+        """Semua formulir pengaturan. Izin diperiksa pengelola; yang tidak diizinkan dijawab sama seperti halaman yang tidak ada."""
+        path, parts = self.path, self.path.split("/")
+        f = {k: v for k, v in f.items() if k not in ("op", "path", "token", "csrf")}  # milik sistem, tidak pernah dari formulir
+        fill = {k: v for k, v in f.items() if k not in ("confirm", "code", "password", "bot")}
+        try:
+            if path == "/clients/new":
+                people = form.get("people", [])
+                try:
+                    got = self.ask("client_add", **f | {"people": people})
+                    return self.send(200, panels.client_file(got["name"], got["ticket"], f.get("engine")))
+                except Refused as x:
+                    return self.send(400, panels.client_new(self.ask("client_form"), fill, people, str(x)))
+            if path == "/clients/file":
+                got = self.ask("client_file", ticket=f.get("ticket", ""))
+                return self.send(200, json.dumps(got["file"], indent=1), "application/octet-stream", Content_Disposition=f'attachment; filename="{got["name"]}.enroll"')
+            if len(parts) == 4 and parts[1] == "client" and parts[3] in ("settings", "renew"):
+                name = unquote(parts[2])
+                c, renew = self.ask("client_get", name=name), parts[3] == "renew"
+                try:
+                    got = self.ask("client_renew" if renew else "client_edit", **f | {"name": name})
+                    if renew:
+                        return self.send(200, panels.client_file(name, got["ticket"], None, False))
+                    return self.go(f"/client/{quote(name)}/settings?saved")
+                except Refused as x:
+                    if str(x) in ("denied", "missing"):
+                        raise
+                    return self.send(400, panels.client_edit(c, self.waits(name), None if renew else fill, str(x), parts[3]))
+            if path == "/changes/cancel":
+                self.ask("change_cancel", id=f.get("id", ""))
+                return self.go("/")
+            if path in ("/notifications/telegram", "/notifications/email", "/notifications/off"):
+                off, d = path.endswith("off"), self.ask("notify_get")
+                name = f"off-{f.get('channel', '')}" if off else path.rpartition("/")[2]
+                try:
+                    got = self.ask("notify_off", **f) if off else self.ask("notify_save", **f | {"channel": name})
+                except Refused as x:
+                    if str(x) == "missing":
+                        raise
+                    return self.send(400, panels.notifications(d, fill, str(x), name))
+                if off or got.get("saved"):
+                    return self.go("/notifications" + ("" if off else "?saved"))
+                return self.send(200 if "chats" in got else 400, panels.notifications(d, fill, form=name, failed=got.get("failed", ""), chats=got.get("chats")))
+            if path == "/reports":
+                try:
+                    self.ask("brand_save", **f)
+                    return self.go("/reports?saved")
+                except Refused as x:
+                    if str(x) == "denied":
+                        raise
+                    return self.send(400, panels.reports(self.ask("data"), fill, str(x)))
+        except Refused as x:
+            if str(x) == "ticket":
+                return self.send(410, page(_("Tidak ditemukan"), pages.alert("ticket") + f"<h1>{_('File pendaftaran')}</h1><p><a href='/'>{_('Semua klien')}</a></p>", error=True))
         self.missing()
 
     def client_pages(self, parts, now):
@@ -615,7 +689,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.own(self.path.rpartition("/")[2], f, me)
         if self.path in ("/users/new", "/users/edit", "/users/reset", "/users/remove"):
             return self.people(self.path.rpartition("/")[2], f, form.get("clients", []))
-        self.send(404, "")
+        self.settings(f, form)
 
     def enter(self, got, body=None):
         c = self.cookie(got["token"], got["age"])
@@ -655,7 +729,7 @@ class Handler(BaseHTTPRequestHandler):
         u = next((u for u in d["users"] if u["email"] == f.get("email")), None)
         if what != "new" and not u:
             return self.missing()
-        typed = {"email": f.get("email", ""), "name": f.get("name", ""), "role": f.get("role", ""), "clients": clients, "until": None}
+        typed = {"email": f.get("email", ""), "name": f.get("name", ""), "role": f.get("role", ""), "clients": clients, "until": None, "alerts": bool(f.get("alerts"))}
         try:
             if what in ("new", "edit"):
                 try:

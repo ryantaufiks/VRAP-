@@ -231,7 +231,7 @@ For access through a domain, set up an HTTPS reverse proxy (such as Caddy or ngi
 `127.0.0.1:8470` and sends `X-Forwarded-Proto: https`. Never expose it over plain HTTP.
 
 - Available in English and Indonesian. The link at the bottom of the menu switches the language for that browser only.
-- No button changes the backup server. Only accounts can be managed here. Client data is published every minute, and an open page updates itself.
+- Clients, notifications, reports and accounts are managed here. Backups cannot be opened or deleted from here. Client data is published every minute, and an open page updates itself.
 - The overview shows how many clients can be recovered from their latest backup, what needs action, one mark per client per day for
   30 days, recovery time against the target, and when the server disk fills up. Black circle: all passed. Red square: suspect or
   failed. Ring: no test that day.
@@ -245,17 +245,26 @@ For access through a domain, set up an HTTPS reverse proxy (such as Caddy or ngi
 - Every page is checked against WCAG 2.2 AA with axe-core and by keyboard, in light and dark, down to 320 pixels wide. This is our own
   check, not an outside certification.
 
+### Settings in the dashboard
+
+- **Add client:** creates the key, login and storage area. The enrollment file can be downloaded once, within 15 minutes. If you miss it,
+  create a new enrollment from the client's settings. Then create the recovery kit again.
+- **Notifications:** Telegram and email. Nothing is saved until the test message has been sent. When a destination is replaced, the old one is
+  told. Saved tokens and passwords are never shown again. The service that checks permissions has no network access; a separate one-off
+  service, `vrap-notify-try`, sends the test message.
+- **Alerts per person:** turn on "Send alerts by email" on the page "Users and roles". People only hear about their own clients.
+- **Reports:** download evidence reports, and set your company name, contact and time zone.
+
 ### People and permissions
 
 | | Owner | Engineer | Auditor | Client user |
 |---|---|---|---|---|
 | Status and reports | all clients | assigned | assigned | own company |
 | Audit log | all | assigned clients | assigned clients | no |
-| State of the server | yes | no | no | no |
+| Change limits and retention | all | assigned clients | no | no |
+| State of the server, add clients, notifications, report identity | yes | no | no | no |
 | Manage people | yes | no | no | no |
 | Open files in a backup, delete backups | nobody | nobody | nobody | nobody |
-
-Engineer and auditor see the same for now. When settings move to the dashboard, only the engineer will be able to change them.
 
 - There is exactly one owner. Clients that are not assigned to a person are hidden, including their names.
 - Everyone needs a password of at least 12 characters and a 6-digit code. Five wrong attempts lock the account for 15 minutes.
@@ -264,6 +273,8 @@ Engineer and auditor see the same for now. When settings move to the dashboard, 
 - The audit log records sign-ins, refused attempts, changes from the dashboard and from the terminal, and suspect or failed backups.
   `sudo vrap-server audit --verify` finds entries that were changed or removed in the middle. It cannot detect removal of the newest
   entries, or a full rewrite by someone with root access to the server.
+- Changes that reduce protection (shorter retention, turning notifications off) need a reason and a 6-digit code, send an alert, and take
+  effect after 24 hours. Until then they can be cancelled from the overview. Commands on the server itself still work at once.
 - Accounts are not part of the recovery kit. After rebuilding a server, run `user-add` again.
 - Upgrading from 0.12 or older: the single dashboard password no longer works. Run `user-add` once.
 

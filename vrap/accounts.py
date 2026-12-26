@@ -13,12 +13,15 @@ SESSION, PENDING, INVITE = 12 * 3600, 300, DAY
 TRIES, LOCKED = 5, 900
 MIN_PASSWORD = 12
 ROLES = ("owner", "engineer", "auditor", "client")
-CAN = {"view": ROLES, "audit": ("owner", "engineer", "auditor"), "server": ("owner",), "users": ("owner",)}
+CAN = {"view": ROLES, "audit": ("owner", "engineer", "auditor"), "server": ("owner",), "users": ("owner",), "settings": ("owner",), "edit": ("owner", "engineer")}
 EMAIL = re.compile(r"[^@\s\"<>]{1,64}@[^@\s\"<>]{1,120}\.[^@\s\"<>.]{2,30}")
 
 
 class Refused(Exception):
     """Pesan berupa kode pendek; halaman web yang menjadikannya kalimat."""
+
+
+from .settings import Pending, line  # noqa: E402  settings memakai Refused di atas
 
 
 def can(user, what):
@@ -170,7 +173,7 @@ class Users:
         if until is not None and until <= now:
             raise Refused("until")
 
-    def add(self, email, name, role, clients=(), until=None, known=(), now=None):
+    def add(self, email, name, role, clients=(), until=None, known=(), now=None, alerts=False):
         """Mengembalikan kode penyiapan sekali pakai; orang itu sendiri yang membuat sandinya."""
         email, name, now, code = email.strip().lower(), name.strip(), now or time.time(), new_code()
 
@@ -179,17 +182,17 @@ class Users:
                 raise Refused("exists")
             self.check(users, email, name, role, clients, until, known, now)
             users[email] = {"name": name, "role": role, "clients": sorted(clients) if role != "owner" else [], "until": until if role != "owner" else None,
-                            "epoch": secrets.token_hex(8), "invite": {"code": digest(plain(code)), "until": now + INVITE}}
+                            "alerts": bool(alerts) and role != "owner", "epoch": secrets.token_hex(8), "invite": {"code": digest(plain(code)), "until": now + INVITE}}
         self.change(fn)
         return code
 
-    def edit(self, email, name, role, clients, until, known, now=None):
+    def edit(self, email, name, role, clients, until, known, now=None, alerts=False):
         def fn(users):
             old = self.need(users, email)
             if (old["role"] == "owner") != (role == "owner"):
                 raise Refused("one_owner")  # selalu tepat satu Owner; menggantinya lewat perintah di server
             self.check(users, email, name, role, clients, until, known, now or time.time())
-            old |= {"name": name.strip(), "role": role, "clients": sorted(clients) if role != "owner" else [], "until": until if role != "owner" else None}
+            old |= {"name": name.strip(), "role": role, "clients": sorted(clients) if role != "owner" else [], "until": until if role != "owner" else None, "alerts": bool(alerts) and role != "owner"}
         self.change(fn)
 
     def reset(self, email, now=None):
@@ -222,9 +225,13 @@ class Manager:
     """Sesi dan izin. `call` adalah satu-satunya pintu dari halaman web; tiap permintaan diperiksa ulang terhadap users.json."""
     PUBLIC = ("login", "code", "setup_start", "setup_finish")
     NEEDS = {"data": "view", "client": "view", "audit": "audit", "users": "users", "user_add": "users", "user_edit": "users", "user_reset": "users",
-             "user_remove": "users", "me": None, "extend": None, "logout": None, "password": None, "codes": None}
+             "user_remove": "users", "me": None, "extend": None, "logout": None, "password": None, "codes": None,
+             "client_form": "settings", "client_add": "settings", "client_renew": "settings", "client_file": "settings", "client_get": "edit", "client_edit": "edit",
+             "change_cancel": "edit", "notify_get": "settings", "notify_save": "settings", "notify_off": "settings", "brand_save": "settings"}
 
-    def __init__(self, state, known, data):
+    def __init__(self, state, known, data, act=None):
+        self.act, self.pendings, self.files = act, Pending(state), {}
+        self.drafts = {}
         self.users, self.audit, self.known, self.data = Users(state), Audit(state), known, data
         self.sessions, self.pending, self.setups, self.tries = {}, {}, {}, {}
         self.seen_path = Path(state) / "signins.json"
@@ -401,10 +408,16 @@ class Manager:
         return {}
 
     def do_data(self, a, now, email, u, s):
-        return scope(u, self.data(), now)
+        return self.seen_by(u, now)
+
+    def seen_by(self, u, now):
+        d, mine = scope(u, self.data(), now), assigned(u, now)
+        if can(u, "edit"):  # perubahan yang ditunda dibaca langsung, supaya yang baru diminta langsung terlihat
+            d["pending"] = [p for p in self.pendings.all() if mine is None or p["client"] in mine]
+        return d
 
     def do_client(self, a, now, email, u, s):
-        d = scope(u, self.data(), now)
+        d = self.seen_by(u, now)
         name = str(a.get("name", ""))
         if name in {c["name"] for c in d["clients"]}:
             return d
@@ -431,7 +444,7 @@ class Manager:
 
     def do_users(self, a, now, email, u, s):
         seen = self.seen()
-        return {"known": self.known(), "users": [{"email": k, "name": x["name"], "role": x["role"], "clients": x["clients"], "until": x.get("until"), "ready": "password" in x,
+        return {"known": self.known(), "users": [{"email": k, "name": x["name"], "role": x["role"], "clients": x["clients"], "until": x.get("until"), "alerts": x.get("alerts", False), "ready": "password" in x,
                                                   "expired": expired(x, now), "last": seen.get(k, {}).get("last")} for k, x in sorted(self.users.all().items(), key=lambda i: (ROLES.index(i[1]["role"]), i[0]))]}
 
     def do_user_add(self, a, now, email, u, s):
@@ -439,13 +452,13 @@ class Manager:
         if a.get("role") == "owner":
             raise Refused("one_owner")
         who = str(a.get("email", "")).strip().lower()
-        code = self.users.add(who, str(a.get("name", "")), a.get("role"), a.get("clients", []), a.get("until"), self.known(), now)
+        code = self.users.add(who, str(a.get("name", "")), a.get("role"), a.get("clients", []), a.get("until"), self.known(), now, a.get("alerts"))
         self.audit.add(email, "user_add", info=f"{who}, {a['role']}: {', '.join(a.get('clients', [])) or '-'}")
         return {"code": code}
 
     def do_user_edit(self, a, now, email, u, s):
         self.confirm(a, now, email, u)
-        self.users.edit(a.get("email"), str(a.get("name", "")), a.get("role"), a.get("clients", []), a.get("until"), self.known(), now)
+        self.users.edit(a.get("email"), str(a.get("name", "")), a.get("role"), a.get("clients", []), a.get("until"), self.known(), now, a.get("alerts"))
         self.audit.add(email, "user_edit", info=f"{a['email']}, {a['role']}: {', '.join(a.get('clients', [])) or '-'}")
         return {}
 
@@ -469,3 +482,123 @@ class Manager:
         people, names = sorted({r["who"] for r in rows}), sorted({r["client"] for r in rows if r["client"]})
         rows = [r for r in rows if a.get("person") in ("", None, r["who"]) and a.get("client") in ("", None, r["client"]) and (not a.get("failed") or not r["ok"])]
         return {"rows": [{k: r[k] for k in ("t", "who", "what", "client", "ok", "info")} for r in rows[:-201:-1]], "total": len(rows), "people": people, "clients": names}
+
+    # --- pengaturan; pekerjaannya ada di `act` (server_cli.Actions), di sini hanya izin dan catatan
+    def strong(self, a, now, email, u):
+        """Untuk yang mengurangi perlindungan: sandi, kode dua langkah, dan alasan."""
+        self.confirm(a, now, email, u)
+        if not str(a.get("code") or "").strip():
+            raise Refused("need_code")
+        self.wait(email, now)
+        try:
+            self.second(email, u, str(a["code"]), now)
+        except Refused:
+            self.miss(email, now, email)
+            raise
+
+    def mine(self, name, now, email, u):
+        if name not in self.known():
+            raise Refused("missing")
+        if (ok := assigned(u, now)) is not None and name not in ok:
+            self.audit.add(email, "refused", client=name, ok=False)
+            raise Refused("missing")
+        return name
+
+    def do_client_form(self, a, now, email, u, s):
+        return {"engines": self.act.engines(), "people": [{"email": k, "name": x["name"], "role": x["role"]} for k, x in sorted(self.users.all().items()) if x["role"] in ("engineer", "auditor")]}
+
+    def do_client_add(self, a, now, email, u, s):
+        self.confirm(a, now, email, u)
+        people = [str(p) for p in a.get("people", [])]
+        if not set(people) <= {p["email"] for p in self.do_client_form(a, now, email, u, s)["people"]}:
+            raise Refused("unknown")
+        name, file = self.act.client_add(a)
+        self.users.change(lambda users: [users[p].update(clients=sorted({*users[p]["clients"], name})) for p in people if p in users])
+        self.audit.add(email, "client_add", name, info=", ".join(people))
+        return {"name": name, "ticket": self.keep_file(name, file, now)}
+
+    def do_client_renew(self, a, now, email, u, s):
+        self.confirm(a, now, email, u)
+        name = self.mine(str(a.get("name", "")), now, email, u)
+        file = self.act.client_renew(name)
+        self.audit.add(email, "client_renew", name)
+        return {"name": name, "ticket": self.keep_file(name, file, now)}
+
+    def keep_file(self, name, file, now):
+        """File pendaftaran berisi kunci: hanya di memori, sekali unduh, 15 menit."""
+        ticket = secrets.token_urlsafe(24)
+        with self.mutex:
+            self.files = {k: v for k, v in self.files.items() if v[2] > now} | {ticket: (name, file, now + 900)}
+        return ticket
+
+    def do_client_file(self, a, now, email, u, s):
+        with self.mutex:
+            name, file, until = self.files.pop(str(a.get("ticket", "")), ("", None, 0))
+        if until <= now:
+            raise Refused("ticket")
+        self.audit.add(email, "client_file", name)
+        return {"name": name, "file": file}
+
+    def do_client_get(self, a, now, email, u, s):
+        return self.act.client_get(self.mine(str(a.get("name", "")), now, email, u))
+
+    def do_client_edit(self, a, now, email, u, s):
+        name = self.mine(str(a.get("name", "")), now, email, u)
+        plan = self.act.client_plan(name, a)
+        if plan["shorter"]:
+            reason = line(a.get("reason"), 200, True, "need_code")
+            self.strong(a, now, email, u)
+        else:
+            self.confirm(a, now, email, u)
+        if plan["info"]:
+            self.act.client_apply(name, plan)
+            self.audit.add(email, "limit", name, info=plan["info"])
+        if plan["shorter"]:
+            self.pendings.add("keep", {"keep": plan["keep"]}, email, reason, now, name)
+            self.audit.add(email, "change_ask", name, info=f"keep {','.join(map(str, plan['keep']))}: {reason}")
+        self.act.refresh()
+        return {"later": plan["shorter"]}
+
+    def do_change_cancel(self, a, now, email, u, s):
+        row = self.pendings.cancel(str(a.get("id", "")), assigned(u, now))
+        self.audit.add(email, "change_cancel", row["client"], info=row["args"].get("channel") or f"keep {','.join(map(str, row['args']['keep']))}")
+        self.act.refresh()
+        return {}
+
+    def do_notify_get(self, a, now, email, u, s):
+        return self.act.notify_get() | {"pending": [p for p in self.pendings.all() if p["what"] == "notify_off"]}
+
+    def do_notify_save(self, a, now, email, u, s):
+        self.confirm(a, now, email, u)
+        if a.get("channel") not in ("telegram", "email"):
+            raise Refused("missing")
+        key = ("draft", email)
+        if a["channel"] == "telegram" and a.get("draft") and not a.get("bot"):  # token yang baru diketik, sebelum memilih obrolan
+            token, until = self.drafts.pop(key, ("", 0))
+            if until <= now:
+                raise Refused("token")
+            a = a | {"bot": token}
+        got = self.act.notify_save(a["channel"], a, email)
+        if "chats" in got:
+            self.drafts[key] = (str(a.get("bot") or ""), now + 900)
+        if got.get("saved"):
+            self.pendings.change(lambda rows: [r for r in rows if r["args"].get("channel") != a["channel"]])
+            self.audit.add(email, "notify", info=a["channel"])
+        return got
+
+    def do_notify_off(self, a, now, email, u, s):
+        if a.get("channel") not in ("telegram", "email") or not self.act.notify_get()[a["channel"]]["on"]:
+            raise Refused("missing")
+        reason = line(a.get("reason"), 200, True, "need_code")
+        self.strong(a, now, email, u)
+        self.pendings.add("notify_off", {"channel": a["channel"]}, email, reason, now)
+        self.audit.add(email, "change_ask", info=f"{a['channel']} off: {reason}")
+        self.act.refresh()
+        return {}
+
+    def do_brand_save(self, a, now, email, u, s):
+        self.confirm(a, now, email, u)
+        self.act.brand_save(a)
+        self.audit.add(email, "branding")
+        self.act.refresh()
+        return {}

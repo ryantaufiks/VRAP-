@@ -37,16 +37,38 @@ ERRORS = {
     "exists": "Email itu sudah terdaftar.",
     "unknown": "Orang itu sudah tidak terdaftar.",
     "self": "Akun Anda sendiri tidak bisa diatur ulang dari sini.",
+    "client_name": "ID pendek hanya boleh huruf kecil, angka, dan tanda hubung.",
+    "client_exists": "Klien dengan ID itu sudah ada.",
+    "official": "Pakai paling banyak 100 karakter dalam satu baris.",
+    "tables": "Isi paling sedikit satu nama tabel.",
+    "engine": "Sistem itu belum disiapkan di server ini.",
+    "every": "Pilih jarak antar backup dari 1 sampai 24 jam.",
+    "rto": "Pilih target waktu pulih.",
+    "max_gb": "Batas penyimpanan harus angka lebih dari 0, atau kosong.",
+    "limit_low": "Batas itu lebih kecil dari yang sudah terpakai, jadi backup baru akan ditolak.",
+    "keep": "Lama simpan harus angka hari, dan yang per bulan tidak boleh lebih pendek dari yang per hari.",
+    "need_code": "Perubahan ini mengurangi perlindungan. Isi alasan, sandi, dan kode 6 angka.",
+    "canary": "File umpan yang asli tidak ada di backup mana pun. Daftarkan mesin ini sebagai klien baru.",
+    "ticket": "File itu sudah diunduh atau waktunya habis. Buat pendaftaran baru dari pengaturan klien.",
+    "timezone": "Zona waktu itu tidak dikenal.",
+    "token": "Token bot tidak valid. Salin lagi dari BotFather.",
+    "chat": "ID obrolan tidak valid.",
+    "smtp": "Periksa server email, port, dan nama pengguna.",
+    "address": "Periksa alamat email pengirim dan penerima.",
+    "smtp_password": "Isi sandi email. Sandi yang tersimpan hanya dipakai untuk server dan pengguna yang sama.",
+    "network": "Layanan pengirim tidak menjawab. Periksa vrap-notify-try di server.",
 }
 FIELD = {"login": "email", "code": "code", "setup": "setup", "weak": "password", "repeat": "again", "confirm": "confirm", "email": "email", "name": "name",
-         "until": "until", "exists": "email", "one_client": "clients", "client": "clients", "role": "role"}
+         "until": "until", "exists": "email", "one_client": "clients", "client": "clients", "role": "role", "client_name": "name", "client_exists": "name", "official": "official", "tables": "tables", "engine": "engine",
+         "every": "every", "rto": "rto", "max_gb": "max_gb", "limit_low": "max_gb", "keep": "daily", "timezone": "timezone", "token": "bot", "chat": "chat", "smtp": "host", "address": "from", "smtp_password": "password"}
 WHAT = {
     "signin": "Masuk", "lock": "Dikunci 15 menit karena terlalu banyak percobaan", "signout": "Keluar", "setup": "Menyiapkan akun", "password": "Mengganti sandi",
     "codes": "Membuat kode pemulihan baru", "user_add": "Menambah pengguna", "user_edit": "Mengubah pengguna", "user_reset": "Mengatur ulang akun",
     "user_remove": "Menghapus pengguna", "denied": "Mencoba membuka halaman yang tidak diizinkan", "refused": "Mencoba membuka klien yang tidak ditugaskan",
     "client_add": "Menambah klien", "client_renew": "Membuat pendaftaran baru untuk klien", "limit": "Mengubah batas atau lama simpan", "copy_on": "Menyalakan salinan kedua",
     "copy_off": "Mematikan salinan kedua", "accept": "Menerima salinan dari server lain", "kit": "Membuat recovery kit", "branding": "Mengubah identitas laporan",
-    "notify": "Mengubah notifikasi", "prune": "Membuang backup lama", "suspect": "Backup ditandai mencurigakan", "failed": "Backup gagal dipulihkan",
+    "notify": "Mengubah notifikasi", "client_file": "Mengunduh file pendaftaran klien", "change_ask": "Meminta perubahan yang mengurangi perlindungan", "change_cancel": "Membatalkan perubahan yang ditunda",
+    "change_done": "Perubahan yang ditunda mulai berlaku", "prune": "Membuang backup lama", "suspect": "Backup ditandai mencurigakan", "failed": "Backup gagal dipulihkan",
 }
 TEXTS = {x for v in ROLES.values() for x in v} | set(ERRORS.values()) | set(WHAT.values())
 
@@ -63,7 +85,10 @@ def switch():
 def nav(title, demo):
     me = WHO.get()
     items = [("/", _("Ringkasan"))]
+    if not demo:
+        items.append(("/reports", _("Laporan")))
     if me["role"] == "owner" and not demo:
+        items.append(("/notifications", _("Notifikasi")))
         items.append(("/users", _("Pengguna dan peran")))
     if me["role"] != "client" and not demo:
         items.append(("/audit", _("Catatan audit")))
@@ -209,6 +234,7 @@ def users(d, done=""):
     mine, own, every = yes(_("Yang ditugaskan")), yes(_("Perusahaannya")), yes(_("Semua klien"))
     nobody = yes(_("Tidak seorang pun")) * 4
     can = ((_("Melihat status dan laporan"), every + mine + mine + own), (_("Membaca catatan audit"), every + mine + mine + no), (_("Melihat kondisi server"), yes(_("Ya")) + no * 3),
+           (_("Mengubah batas dan lama simpan"), every + mine + no * 2), (_("Menambah klien dan mengatur notifikasi"), yes(_("Ya")) + no * 3),
            (_("Mengatur pengguna"), yes(_("Ya")) + no * 3), (_("Membuka file di dalam backup"), nobody), (_("Menghapus backup"), nobody))
     head = lambda *x: "<thead><tr>" + "".join(f"<th scope=col>{t}</th>" for t in x) + "</tr></thead>"
     return page(_("Pengguna dan peran"), f"{done}<div class=lead><div><h1>{_('Pengguna dan peran')}</h1><p class=mut>{_('Tiap orang hanya melihat klien yang ditugaskan kepadanya. Yang lain disembunyikan, termasuk namanya.')}</p></div>"
@@ -231,12 +257,13 @@ def person(known, u=None, error=None, form="", new=True):
     body = (f"{alert(error)}<p class=small><a href='/users'>{_('Pengguna dan peran')}</a></p><h1>{e(title)}</h1><form class='card pad' method=post action='/users/{'new' if new else 'edit'}'>"
             + (hidden() if new else hidden(email=u["email"]) + f"<p class=mut>{e(u['email'])}</p>")
             + field("name", _("Nama"), bad, value=u["name"], extra="required maxlength=80 autocomplete=off")
-            + (field("email", _("Email"), bad, _("Dipakai untuk masuk. VRAP tidak mengirim email ke sini."), value=u["email"], extra="required autocomplete=off inputmode=email autocapitalize=none spellcheck=false") if new else ""))
+            + (field("email", _("Email"), bad, _("Dipakai untuk masuk, dan untuk peringatan bila Anda menyalakannya di bawah."), value=u["email"], extra="required autocomplete=off inputmode=email autocapitalize=none spellcheck=false") if new else ""))
     if owner:
         body += hidden(role="owner") + f"<p>{_('Pemilik melihat semua klien. Perannya tidak bisa diubah dari sini.')}</p>"
     else:
         body += (f"<fieldset id=role{mark('role')}><legend>{_('Peran')}</legend>{roles}</fieldset><fieldset id=clients{mark('clients')}><legend>{_('Klien yang boleh dilihat')}</legend>{boxes}</fieldset>"
-                 + field("until", _("Berlaku sampai, boleh kosong"), bad, _("Sesudah tanggal ini orang itu tidak bisa masuk. Berguna untuk auditor."), "date", until_text(u["until"])))
+                 + field("until", _("Berlaku sampai, boleh kosong"), bad, _("Sesudah tanggal ini orang itu tidak bisa masuk. Berguna untuk auditor."), "date", until_text(u["until"]))
+                 + f"<label class=pick><input type=checkbox name=alerts value=1{' checked' if u.get('alerts') else ''}><span><b>{_('Kirim peringatan lewat email')}</b><span class='mut small'>{_('Hanya tentang klien yang ditugaskan. Butuh email yang sudah disiapkan di halaman Notifikasi.')}</span></span></label>")
     body += confirm(bad) + f"<button class=pri>{_('Tambah dan buat kode') if new else _('Simpan')}</button></form>"
     if not new and not owner:
         body += (f"<form class='card pad' method=post action=/users/reset>{hidden(email=u['email'])}<h2>{_('Atur ulang akun')}</h2><p>{_('Untuk sandi yang lupa atau ponsel yang hilang. Orang ini langsung keluar dan mendapat kode penyiapan baru.')}</p>"

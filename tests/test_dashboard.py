@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import urlencode
 
-from vrap import accounts as A, dashboard as D, i18n, notify, pages, report, server_cli as S
+from vrap import accounts as A, dashboard as D, i18n, notify, pages, panels, report, server_cli as S
 
 EVIL = "<script>alert(1)</script>'\""
 
@@ -207,7 +207,7 @@ class DashboardTest(unittest.TestCase):
 
     def test_every_text_is_translated(self):
         texts = {v for s in D.STATES.values() for v in s[2:] if v} | {v[1] for v in D.COPY.values()} | set(D.PLACES.values()) | {"LULUS", "CURIGA", "GAGAL"} | pages.TEXTS
-        for mod in (D, pages, report, notify):
+        for mod in (D, pages, panels, report, notify):
             for n in ast.walk(ast.parse(Path(mod.__file__).read_text())):
                 if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "_" and isinstance(n.args[0], ast.Constant):
                     texts.add(n.args[0].value)
@@ -229,6 +229,16 @@ class DashboardTest(unittest.TestCase):
         out += [pages.second("x"), pages.setup_form("x", {"email": "a@b.co", "name": "A", "secret": "A" * 32}), pages.codes(["ab"], True), pages.invite("A", "ab"),
                 pages.account(D.DEMO | {"codes": 8}), pages.users({"users": [user, user | {"ready": True, "until": None}, user | {"expired": True}]}), pages.person(["x"]), pages.person([], user, new=False),
                 pages.audit({"rows": rows, "total": 30, "people": ["a"], "clients": ["x"]}, {}), pages.audit({"rows": [], "total": 0, "people": [], "clients": []}, {})]
+        wait = [{"id": "1", "what": "notify_off", "client": "", "args": {"channel": "email"}, "who": "a", "reason": "x", "asked": now, "due": now},
+                {"id": "2", "what": "keep", "client": "x", "args": {"keep": [2, 7, 30]}, "who": "a", "reason": "x", "asked": now, "due": now}]
+        form = {"engines": ["postgres", "mssql"], "people": [{"email": "a@b.co", "name": "A", "role": "auditor"}]}
+        one = {"name": "x", "official": "X", "max_gb": None, "rto": 90, "full": 2, "daily": 30, "monthly": 365, "used": 1e9, "every": 6}
+        note = notify_view = {"health": "OK", "language": "en", "telegram": {"on": True, "chat": "1", "failing": True}, "personal": ["a@b.co"], "pending": wait[:1],
+                              "email": {"on": True, "failing": False, "saved": True, "host": "h", "port": "25", "user": "u", "from": "f", "to": "t"}}
+        off = notify_view | {"pending": [], "telegram": note["telegram"] | {"on": False}}
+        out += [panels.client_new(form), panels.client_new(form | {"engines": ["postgres"], "people": []}), panels.client_file("x", "t", "mssql"), panels.client_file("x", "t", None, False),
+                panels.client_edit(one, wait[1:], done=True), panels.client_edit(one, [], error="need_code"), panels.notifications(note, done=True), panels.notifications(off, chats={"1": "a"}),
+                panels.notifications(off, chats={}), panels.notifications(off, failed="x", form="email"), panels.reports(d, done=True), panels.reports(d | {"clients": []})]
         out += [D.overview(d | {"clients": []}, now),
                  D.overview(d | {"offsite": False, "kit_ok": False, "notify": "GAGAL", "generated": 1, "disk": {"free": 1, "total": 100}}, now, True)]
         for c in d["clients"]:  # data demo apa adanya

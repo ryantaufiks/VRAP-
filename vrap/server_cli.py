@@ -1,9 +1,9 @@
 """Perintah vrap-server."""
-import argparse, base64, fcntl, hashlib, ipaddress, json, os, pwd, re, secrets, shutil, signal, subprocess, sys, time
+import argparse, base64, fcntl, hashlib, ipaddress, json, os, pwd, re, secrets, shutil, signal, subprocess, sys, threading, time
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import accounts, dashboard, manager, notify, offsite, pages, retention, stores
+from . import accounts, dashboard, manager, notify, offsite, pages, retention, settings, stores
 from .i18n import LANGS, lang, message, state as word
 from .lab import PG_BIN, restore_in_sandbox
 from .repo import BIN, restic, server_snapshots, server_verify
@@ -86,31 +86,73 @@ def reload_server():
         pass  # server belum menyala; file dibaca saat start
 
 
-def cmd_add_client(a):
+SAYS = {"client_name": "client names may only use lowercase letters, digits and hyphens", "client_exists": "that client already exists",
+        "tables": "--tables needs at least one table", "engine": "the SQL Server lab is not set up; see: vrap-server mssql-setup --help",
+        "every": "--every-hours must be 1 to 24", "canary": "the original decoy file is not in any backup; register this machine as a new client"}
+
+
+def new_canary():
+    return "name,position,salary\n" + "".join(f"Employee {secrets.token_hex(3)},Staff,{3_000 + secrets.randbelow(9_000)}\n" for _ in range(60))
+
+
+def create_client(name, tables, every=1, engine="postgres", rto=3600, max_gb=20, max_age=None):
+    """Kunci, akun append-only, dan tempat simpan baru. Mengembalikan isi file pendaftaran."""
     cfg = config()
-    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", a.name):
-        die("client names may only use lowercase letters, digits and hyphens")
-    if a.name in clients() or (STATE / "repos" / a.name).exists():
-        die(f"client {a.name} already exists")
-    tables = [t for t in a.tables.split(",") if t]
+    if not settings.NAME.fullmatch(name):
+        raise accounts.Refused("client_name")
     if not tables:
-        die("--tables needs at least one table")
-    if not 1 <= a.every_hours <= 24:
-        die("--every-hours must be 1 to 24")
-    if a.engine == "mssql" and not cfg.get("mssql_pid"):
-        die("the SQL Server lab is not set up; see: vrap-server mssql-setup --help")
-    password, key = secrets.token_hex(24), secrets.token_hex(32)
-    canary = "name,position,salary\n" + "".join(
-        f"Employee {secrets.token_hex(3)},Staff,{3_000 + secrets.randbelow(9_000)}\n" for _ in range(60))
-    restic(STATE / "repos" / a.name, key, "init")
-    c = {
-        "key": key, "every_hours": a.every_hours, "policy": {
-            "engine": a.engine, "tables": tables, "rto_seconds": a.rto, "timeout": 3600, "checks": [],
-            "canaries": {f"files/{CANARY}": hashlib.sha256(canary.encode()).hexdigest()}},
-        "max_gb": a.max_gb, "keep": retention.KEEP, "max_age_hours": a.max_age_hours or a.every_hours + 2}  # dua jam: satu backup boleh terlewat sebelum alarm
-    write_json(STATE / "clients" / f"{a.name}.json", c)
-    add_login(a.name, password)
-    write_enrollment(cfg, a, c, password, canary)
+        raise accounts.Refused("tables")
+    if not 1 <= every <= 24:
+        raise accounts.Refused("every")
+    if engine not in engines(cfg):
+        raise accounts.Refused("engine")
+    password, key, canary, repo = secrets.token_hex(24), secrets.token_hex(32), new_canary(), STATE / "repos" / name
+    with lock(STATE / "clients.lock", wait=True):
+        if name in clients() or repo.exists():
+            raise accounts.Refused("client_exists")
+        try:
+            restic(repo, key, "init")
+            c = {"key": key, "every_hours": every, "policy": {
+                    "engine": engine, "tables": tables, "rto_seconds": rto, "timeout": 3600, "checks": [],
+                    "canaries": {f"files/{CANARY}": hashlib.sha256(canary.encode()).hexdigest()}},
+                 "max_gb": max_gb, "keep": retention.KEEP, "max_age_hours": max_age or every + 2}  # dua jam: satu backup boleh terlewat sebelum alarm
+            add_login(name, password)
+            write_json(STATE / "clients" / f"{name}.json", c)
+        except BaseException:
+            shutil.rmtree(repo, ignore_errors=True)  # masih kosong; tanpa ini namanya tidak bisa dipakai lagi
+            raise
+    return enrollment(cfg, name, c, password, canary)
+
+
+def renew_client(name):
+    cfg, path = config(), STATE / "clients" / f"{name}.json"
+    with lock(STATE / "clients.lock", wait=True):
+        c, snaps, canary = json.loads(path.read_text()), server_snapshots(STATE / "repos" / name), None
+        where, want = next(iter(c["policy"]["canaries"].items()))
+        for snap, _ in reversed(snaps):  # isi umpan hanya ada di backup
+            r = restic(STATE / "repos" / name, c["key"], "dump", "--no-lock", snap, "/" + where, check=False)
+            if not r.returncode and hashlib.sha256(r.stdout.encode()).hexdigest() == want:
+                canary = r.stdout
+                break
+        if canary is None:
+            if snaps:
+                raise accounts.Refused("canary")
+            canary = new_canary()  # belum pernah ada backup, jadi umpan baru tidak merusak pembanding apa pun
+            c["policy"]["canaries"] = {where: hashlib.sha256(canary.encode()).hexdigest()}
+            write_json(path, c)
+        password = secrets.token_hex(24)
+        add_login(name, password)
+    return enrollment(cfg, name, c, password, canary)
+
+
+def engines(cfg):
+    return ["postgres"] + (["mssql"] if cfg.get("mssql_pid") else [])
+
+
+def cmd_add_client(a):
+    file = account(create_client, a.name, [t for t in a.tables.split(",") if t], a.every_hours, a.engine, a.rto, a.max_gb, a.max_age_hours)
+    json.dump(file, a.out_file, indent=1)
+    a.out_file.close()
     audit("client_add", a.name)
     print(f"Client {a.name} registered. Enrollment file: {a.out}\n"
           "It contains secret keys: send it over a secure channel, then delete it once the agent is set up.")
@@ -118,32 +160,180 @@ def cmd_add_client(a):
 
 def cmd_renew_client(a):
     """File pendaftaran baru untuk klien lama: mesin pengganti, atau sandi agent yang bocor."""
-    cfg = config()
+    config()
     if a.name not in clients():
         die(f"client {a.name} does not exist")
-    c = json.loads((STATE / "clients" / f"{a.name}.json").read_text())
-    path, want = next(iter(c["policy"]["canaries"].items()))
-    canary = None
-    for snap, _ in reversed(server_snapshots(STATE / "repos" / a.name)):  # isi umpan hanya ada di backup
-        r = restic(STATE / "repos" / a.name, c["key"], "dump", "--no-lock", snap, "/" + path, check=False)
-        if not r.returncode and hashlib.sha256(r.stdout.encode()).hexdigest() == want:
-            canary = r.stdout
-            break
-    if canary is None:
-        die("the original decoy file is not in any backup; register this machine as a new client")
-    password = secrets.token_hex(24)
-    add_login(a.name, password)
-    write_enrollment(cfg, a, c, password, canary)
+    json.dump(account(renew_client, a.name), a.out_file, indent=1)
+    a.out_file.close()
     audit("client_renew", a.name)
     print(f"New enrollment file: {a.out}\nThe old agent password no longer works. The backup encryption key is unchanged.\n"
           "Send it over a secure channel, then delete it once the agent is set up. Also create the recovery kit again.")
 
 
-def write_enrollment(cfg, a, c, password, canary):
-    json.dump({"version": 1, "engine": c["policy"].get("engine", "postgres"), "client": a.name, "repo": f"rest:{base_url(cfg)}{a.name}/",
-               "user": a.name, "password": password, "key": c["key"], "cacert": (STATE / "tls.crt").read_text(),
-               "every_hours": c.get("every_hours", 24), "tables": c["policy"]["tables"], "canary": {"name": CANARY, "content": canary}}, a.out_file, indent=1)
-    a.out_file.close()
+def enrollment(cfg, name, c, password, canary):
+    return {"version": 1, "engine": c["policy"].get("engine", "postgres"), "client": name, "repo": f"rest:{base_url(cfg)}{name}/",
+            "user": name, "password": password, "key": c["key"], "cacert": (STATE / "tls.crt").read_text(),
+            "every_hours": c.get("every_hours", 24), "tables": c["policy"]["tables"], "canary": {"name": CANARY, "content": canary}}
+
+
+class Actions:
+    """Pekerjaan di balik dashboard. Izin sudah diperiksa accounts.Manager; di sini isian diperiksa dan dijalankan."""
+
+    def engines(self):
+        return engines(config())
+
+    def refresh(self):
+        """Tampilkan hasilnya sekarang, tidak menunggu penerbitan berikutnya."""
+        write_summary(summary())
+
+    def client_add(self, f):
+        official = settings.line(f.get("official"), why="official")
+        name = str(f.get("name", "")).strip()
+        file = create_client(name, settings.tables(f.get("tables")), settings.whole(f.get("every"), 1, 24, "every"), str(f.get("engine") or "postgres"),
+                             settings.whole(f.get("rto"), 60, 7 * 86400, "rto"), settings.gigabytes(f.get("max_gb")))
+        if official:
+            change_brand(lambda b: b["clients"].update({name: official}))
+        self.refresh()
+        return name, file
+
+    def client_renew(self, name):
+        return renew_client(name)
+
+    def client_get(self, name):
+        c = json.loads((STATE / "clients" / f"{name}.json").read_text())
+        full, daily, monthly = c.get("keep", retention.KEEP)
+        return {"name": name, "official": load("branding.json", {}).get("clients", {}).get(name, ""), "max_gb": c.get("max_gb"), "rto": c["policy"]["rto_seconds"],
+                "full": full, "daily": daily, "monthly": monthly, "used": used(name), "every": c.get("every_hours", 24)}
+
+    def client_plan(self, name, f):
+        """Periksa isian dulu; masa simpan yang lebih pendek tidak ikut diterapkan, tetapi ditunda oleh pemanggil."""
+        now = self.client_get(name)
+        old = [now["full"], now["daily"], now["monthly"]]
+        keep = settings.keep(f.get("daily"), f.get("monthly"), now["full"])
+        new = {"official": settings.line(f.get("official"), why="official"), "rto": settings.whole(f.get("rto"), 60, 7 * 86400, "rto"), "max_gb": settings.gigabytes(f.get("max_gb"))}
+        if new["max_gb"] and new["max_gb"] != now["max_gb"] and new["max_gb"] * 1e9 <= now["used"]:
+            raise accounts.Refused("limit_low")
+        shorter = any(a < b for a, b in zip(keep, old))
+        if keep != old and not shorter:
+            new["keep"] = keep
+        says = {"official": lambda v: f"name {v or '-'}", "rto": lambda v: f"target {v} s", "max_gb": lambda v: f"{v or 'no limit'} GB" if v else "no limit", "keep": lambda v: "keep " + ",".join(map(str, v))}
+        return {"keep": keep, "shorter": shorter, "new": new, "info": ", ".join(says[k](v) for k, v in new.items() if k == "keep" or v != now[k])}
+
+    def client_apply(self, name, plan):
+        new = plan["new"]
+
+        def fn(c):
+            c["max_gb"], c["policy"]["rto_seconds"] = new["max_gb"], new["rto"]
+            c["keep"] = new.get("keep", c.get("keep", retention.KEEP))
+        change_client(name, fn)
+        change_brand(lambda b: b["clients"].update({name: new["official"]}) if new["official"] else b["clients"].pop(name, None))
+        enforce_limits({name: used(name)})
+
+    def brand_save(self, f):
+        name, contact, zone = settings.line(f.get("name"), why="official"), settings.line(f.get("contact"), why="official"), settings.timezone(f.get("timezone"))
+        change_brand(lambda b: b.update(name=name, contact=contact, timezone=zone))
+
+    def notify_get(self):
+        conf, state = load("notify.json"), load("notify-state.json", {})
+        return settings.view(conf, state, notify.health(conf, state, time.time()))
+
+    def notify_save(self, channel, f, who):
+        old = load("notify.json") or {}
+        conf = settings.merge(old, channel, f) | ({"language": f["language"]} if f.get("language") in LANGS else {})
+        try:
+            notify.check(conf)
+        except notify.NotifyError:
+            raise accounts.Refused("smtp" if channel == "email" else "token") from None
+        if channel == "telegram" and "telegram_chat" not in conf:
+            got = self.ask_network({"do": "chats", "conf": conf})
+            return got if "failed" in got else {"chats": got["chats"]}
+        moved = any(k in old and old[k] != conf.get(k) for k in settings.PARTS[channel])
+        got = self.ask_network({"do": "test", "conf": conf, "channel": channel, "old": old if moved else None, "who": who})
+        if "failed" in got:
+            return got
+        with lock(STATE / "notify.lock", wait=True):
+            state = load("notify-state.json", {})
+            state.setdefault("channels", {}).pop(channel, None)  # masalah yang sedang ada dikirim ulang ke tujuan baru
+            write_json(STATE / "notify.json", (load("notify.json") or {}) | {k: v for k, v in conf.items() if k in settings.PARTS[channel] or k == "language"})
+            write_json(STATE / "notify-state.json", state | {"run": time.time()})
+        self.refresh()
+        return {"saved": True}
+
+    network = threading.Lock()
+
+    def ask_network(self, job, wait=75):
+        """Proses ini sengaja tanpa jaringan. vrap-notify-try.path melihat file ini, lalu layanan terpisah yang mengirim pesan tesnya."""
+        ask, answer = STATE / "notify-try.json", STATE / "notify-try-result.json"
+        with self.network:
+            job["id"] = secrets.token_hex(8)
+            answer.unlink(missing_ok=True)
+            write_json(ask, job)
+            try:
+                end = time.monotonic() + wait
+                while time.monotonic() < end:
+                    got = load(answer.name)
+                    if got and got.pop("id") == job["id"]:
+                        return got
+                    time.sleep(.2)
+            finally:
+                ask.unlink(missing_ok=True)
+                answer.unlink(missing_ok=True)
+        raise accounts.Refused("network")
+
+
+def cmd_notify_try(a):
+    """Dipanggil systemd saat dashboard meminta pesan tes. Hanya mengirim; yang menyimpan adalah vrap-manager."""
+    job = load("notify-try.json")
+    if not job:
+        return
+    (STATE / "notify-try.json").unlink(missing_ok=True)
+    conf, host = job["conf"], config()["host"]
+    try:
+        if job["do"] == "chats":
+            out = {"chats": {str(k): v for k, v in notify.telegram_chats(conf).items()}}
+        else:
+            notify.test(conf, job["channel"], host)
+            out = {"sent": True}
+    except notify.NotifyError as e:
+        out = {"failed": str(e)[:300]}
+    if out.get("sent") and job.get("old"):
+        try:
+            notify.changed(job["old"], job["channel"], host, job["who"])
+        except (notify.NotifyError, KeyError):
+            pass  # tujuan lama mungkin memang sudah mati, karena itu diganti
+    write_json(STATE / "notify-try-result.json", out | {"id": job["id"]})
+
+
+def change_client(name, fn):
+    with lock(STATE / "clients.lock", wait=True):
+        p = STATE / "clients" / f"{name}.json"
+        c = json.loads(p.read_text())
+        fn(c)
+        write_json(p, c)
+        return c
+
+
+def change_brand(fn):
+    with lock(STATE / "branding.lock", wait=True):
+        b = load("branding.json", {"timezone": "UTC", "clients": {}})
+        fn(b)
+        write_json(STATE / "branding.json", b)
+        return b
+
+
+def apply_pending(now=None):
+    """Tiap menit: perubahan yang sudah menunggu 24 jam dan tidak dibatalkan."""
+    for p in settings.Pending(STATE).due(now or time.time()):
+        if p["what"] == "keep" and p["client"] in clients():
+            change_client(p["client"], lambda c: c.update(keep=p["args"]["keep"]))
+        elif p["what"] == "notify_off":
+            with lock(STATE / "notify.lock", wait=True):
+                conf = settings.without(load("notify.json"), p["args"]["channel"])
+                if conf:
+                    write_json(STATE / "notify.json", conf)
+                else:
+                    (STATE / "notify.json").unlink(missing_ok=True)
+        audit("change_done", p["client"], info=p["args"].get("channel", "") + " off" if p["what"] == "notify_off" else f"keep {','.join(map(str, p['args']['keep']))}")
 
 
 def wait_clock():
@@ -332,7 +522,7 @@ def summary(sizes=None):
     disk = shutil.disk_usage(STATE)
     return {"generated": time.time(), "disk": {"free": disk.free, "total": disk.total}, "offsite": bool(off), "kit_ok": kit_ok(),
             "notify": notify.health(load("notify.json"), load("notify-state.json", {}), time.time()), "clients": out,
-            "days": days, "history": metrics.get("disk", []), "brand": load("branding.json", {})}
+            "pending": settings.Pending(STATE).all(), "days": days, "history": metrics.get("disk", []), "brand": load("branding.json", {})}
 
 
 def record_metrics(sizes):
@@ -350,13 +540,19 @@ def record_metrics(sizes):
     write_json(STATE / "metrics.json", {"disk": disk, "sizes": sizes})
 
 
+def write_summary(d):
+    with lock(STATE / "data.lock", wait=True):
+        write_private(STATE / "data.json", json.dumps(d))
+
+
 def cmd_publish(a):
     config()
     stores.write_receipts(STATE / "repos")
     sizes = {name: used(name) for name in clients()}
     enforce_limits(sizes)
     record_metrics(sizes)
-    write_private(STATE / "data.json", json.dumps(summary(sizes)))
+    apply_pending()
+    write_summary(summary(sizes))
     for old in ("data.json", "auth.json"):  # sebelum 0.13 ringkasannya bisa dibaca proses web
         (WEB / old).unlink(missing_ok=True)
 
@@ -389,27 +585,34 @@ def cmd_notify(a):
             state = load("notify-state.json", {})
         except ValueError:
             state = {}
-        errors = notify.run(conf, summary(), state, cfg["host"])
+        errors = notify.run(conf, summary(), state, cfg["host"], people=alert_people())
         write_json(STATE / "notify-state.json", state)
     for name, err in errors.items():
         print(f"WARNING: {name}: {err}")
-    sys.exit(1 if errors else 0)
+    sys.exit(1 if any(":" not in n for n in errors) else 0)  # alamat satu orang yang salah bukan berarti notifikasi mati
+
+
+def alert_people():
+    now = time.time()
+    return [{"email": k, "role": u["role"], "clients": u["clients"]} for k, u in accounts.Users(STATE).all().items()
+            if u.get("alerts") and u["role"] != "owner" and "password" in u and not accounts.expired(u, now)]
 
 
 def audit(what, client="", ok=True, info=""):
     """Perubahan lewat terminal ikut dicatat, dengan nama akun yang memakai sudo."""
     person = os.environ.get("SUDO_USER") or pwd.getpwuid(os.getuid()).pw_name
-    accounts.Audit(STATE).add("VRAP" if what in ("suspect", "failed", "prune") else f"terminal:{person}", what, client, ok, info)
+    accounts.Audit(STATE).add("VRAP" if what in ("suspect", "failed", "prune", "change_done") else f"terminal:{person}", what, client, ok, info)
 
 
 def cmd_manager(a):
-    manager.Server(accounts.Manager(STATE, clients, lambda: json.loads((STATE / "data.json").read_text())), a.socket).serve_forever()
+    use_disk_tmp("manager")
+    manager.Server(accounts.Manager(STATE, clients, lambda: json.loads((STATE / "data.json").read_text()), Actions()), a.socket).serve_forever()
 
 
 def account(fn, *args, **kw):
     says = {"exists": "that email is already registered", "one_owner": "there is always exactly one owner; use user-reset, or user-remove --force first",
             "email": "invalid email address", "name": "the name is required, at most 80 characters", "client": "unknown client", "one_client": "a client user needs exactly one client",
-            "unknown": "no such person; see: sudo vrap-server users", "until": "--until must be in the future"}
+            "unknown": "no such person; see: sudo vrap-server users", "until": "--until must be in the future"} | SAYS
     try:
         return fn(*args, **kw)
     except accounts.Refused as x:
@@ -624,8 +827,7 @@ def cmd_limit(a):
     config()
     if a.name not in clients():
         die(f"client {a.name} does not exist")
-    p = STATE / "clients" / f"{a.name}.json"
-    c = json.loads(p.read_text())
+    c = json.loads((STATE / "clients" / f"{a.name}.json").read_text())
     if a.max_gb is not None:
         c["max_gb"] = a.max_gb or None
     if a.keep:
@@ -636,8 +838,8 @@ def cmd_limit(a):
             die("--keep needs three numbers of days, for example 2,30,365")
         if not 1 <= full <= daily <= monthly:
             die("--keep must go from small to large, starting at 1 or more")
-    write_json(p, c)
     if a.max_gb is not None or a.keep:
+        change_client(a.name, lambda x: x.update({k: c[k] for k in ("max_gb", "keep") if k in c}))
         audit("limit", a.name, info=f"{c.get('max_gb') or 'no limit'} GB, keep {','.join(map(str, c.get('keep', retention.KEEP)))}")
     size = used(a.name)
     enforce_limits({a.name: size})
@@ -781,7 +983,6 @@ def cmd_report(a):
 def cmd_branding(a):
     """Nama MSP, kontak, zona waktu, dan nama resmi klien untuk laporan. Bukan rahasia, jadi tidak masuk recovery kit."""
     config()
-    b = load("branding.json", {"timezone": "UTC", "clients": {}})
     for v in (a.name, a.contact, a.client_name):
         if v is not None and (len(v) > 100 or not v.isprintable()):
             die("use at most 100 characters on one line")
@@ -794,10 +995,12 @@ def cmd_branding(a):
             ZoneInfo(a.timezone)
         except (ZoneInfoNotFoundError, ValueError, OSError):
             die(f"unknown timezone: {a.timezone}; example: Asia/Singapore")
-    b |= {k: v for k, v in (("name", a.name), ("contact", a.contact), ("timezone", a.timezone)) if v is not None}
-    if a.client:
-        b["clients"][a.client] = a.client_name
-    write_json(STATE / "branding.json", b)
+
+    def fn(b):
+        b |= {k: v for k, v in (("name", a.name), ("contact", a.contact), ("timezone", a.timezone)) if v is not None}
+        if a.client:
+            b["clients"][a.client] = a.client_name
+    b = change_brand(fn)
     if any(v is not None for v in (a.name, a.contact, a.timezone, a.client)):
         audit("branding", a.client or "")
     print(f"Name:     {b.get('name') or '-'}\nContact:  {b.get('contact') or '-'}\nTimezone: {b['timezone']}")
@@ -919,6 +1122,7 @@ def main():
     c.add_argument("email")
     c.add_argument("--force", action="store_true", help="allow removing the owner")
     s.add_parser("users", help="list the people who can sign in")
+    s.add_parser("notify-try", help="send the test message the dashboard asked for (used by systemd)")
     c = s.add_parser("audit", help="show the audit log")
     c.add_argument("--last", type=int, default=50, help="number of entries (default: 50)")
     c.add_argument("--verify", action="store_true", help="check that no entry was changed or removed")

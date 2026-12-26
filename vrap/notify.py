@@ -26,7 +26,10 @@ def parse(text):
             if not eq or k.strip() not in KEYS:
                 raise NotifyError(f"unknown line: {k.strip()[:30]!r}")
             conf[k.strip()] = v.strip()
-    conf = {k: v for k, v in conf.items() if v}
+    return check({k: v for k, v in conf.items() if v})
+
+
+def check(conf):
     if any(k.startswith(("smtp", "mail")) for k in conf):
         if missing := [k for k in ("smtp_host", "mail_from", "mail_to") if k not in conf]:
             raise NotifyError(f"incomplete email settings: {', '.join(missing)}")
@@ -103,6 +106,24 @@ def send(conf, channel, subject, body):
                  link_preview_options={"is_disabled": True})
 
 
+CHANNELS = {"email": "Email", "telegram": "Telegram"}
+
+
+def change_text(p):
+    """Satu kalimat untuk perubahan yang sedang ditunda; dipakai juga di dashboard."""
+    if p["what"] == "notify_off":
+        return _("notifikasi {channel} dimatikan", channel=CHANNELS[p["args"]["channel"]])
+    return _("{name} menyimpan backup harian {a} hari dan bulanan {b} hari", name=p["client"], a=p["args"]["keep"][1], b=p["args"]["keep"][2])
+
+
+def concerns(person, key):
+    """Orang selain Pemilik hanya dikabari tentang klien yang ditugaskan kepadanya."""
+    name, colon, topic = key.partition(":")
+    if not colon or name not in person["clients"]:
+        return False
+    return topic in ("uji|curiga", "datang|terlambat") if person["role"] == "client" else topic.split("|")[0] in ("uji", "datang", "belum-diuji", "batas")
+
+
 def conditions(d):
     """Semua masalah saat ini: kunci "topik|jenis" -> (tenggang detik, mendesak, pesan, pesan saat selesai)."""
     out = {}
@@ -135,6 +156,9 @@ def conditions(d):
     if free < .15:
         out["disk|kritis" if free < .05 else "disk|rendah"] = (
             0, free < .05, _("Ruang server tersisa {pct}. Backup berhenti jika disk penuh.", pct=f"{free:.0%}"), _("Ruang server sudah cukup lagi."))
+    for p in d.get("pending", []):
+        out[f"change-{p['id']}"] = (0, True, _("{who} meminta perubahan yang mengurangi perlindungan: {what}. Mulai berlaku {time}. Bila Anda tidak mengenalinya, "
+                                               "batalkan di dashboard sekarang.", who=p["who"], what=change_text(p), time=ts(p["due"])), _("Permintaan perubahan tadi sudah diterapkan atau dibatalkan."))
     if d["clients"] and not d["kit_ok"]:
         out["kit"] = (24 * HOUR, False, _("Recovery kit belum dibuat atau sudah usang."), _("Recovery kit sudah diperbarui."))
     return out
@@ -148,15 +172,25 @@ def test(conf, channel, host):
         lang.reset(token)
 
 
-def run(conf, d, state, host, now=None):
+def changed(conf, channel, host, who):
+    """Kabar terakhir ke tujuan lama, supaya peringatan tidak bisa dialihkan diam-diam."""
     token = lang.set(conf.get("language", "en"))
     try:
-        return deliver(conf, d, state, host, now)
+        send(conf, channel, _("[VRAP] Tujuan notifikasi diganti di {host}", host=host),
+             _("{who} mengganti pengaturan notifikasi ini. Peringatan berikutnya mungkin tidak dikirim ke sini lagi. Bila Anda tidak mengenalinya, periksa catatan audit di dashboard.", who=who))
     finally:
         lang.reset(token)
 
 
-def deliver(conf, d, state, host, now):
+def run(conf, d, state, host, now=None, people=()):
+    token = lang.set(conf.get("language", "en"))
+    try:
+        return deliver(conf, d, state, host, now, people)
+    finally:
+        lang.reset(token)
+
+
+def deliver(conf, d, state, host, now, people=()):
     """Kirim yang perlu dikirim dan perbarui state. Tiap saluran dicatat terpisah, jadi yang gagal dicoba lagi."""
     now = state["run"] = now or time.time()
     cur, seen = conditions(d), state.setdefault("seen", {})
@@ -167,9 +201,14 @@ def deliver(conf, d, state, host, now):
     active = {k: v for k, v in cur.items() if now - seen[k] >= v[0]}
     errors = {}
     chans = state.setdefault("channels", {})
-    for name in [n for n in chans if n not in channels(conf)]:
+    targets = [(n, n, conf, None) for n in channels(conf)]
+    if "smtp_host" in conf:
+        targets += [("email:" + p["email"], "email", conf | {"mail_to": p["email"]}, p) for p in people]
+    for name in [n for n in chans if n not in [t[0] for t in targets]]:
         del chans[name]
-    for name in channels(conf):
+    everything = active
+    for name, how, conf, person in targets:
+        active = {k: v for k, v in everything.items() if person is None or concerns(person, k)}
         ch = chans.setdefault(name, {"sent": {}, "last": now})
         sent = ch["sent"]
         new = [k for k in active if k not in sent]
@@ -177,7 +216,7 @@ def deliver(conf, d, state, host, now):
         # CURIGA yang berubah menjadi GAGAL bukan kabar baik, jadi tidak dilaporkan sebagai selesai.
         good = [k for k in done if k.split("|")[0] not in {a.split("|")[0] for a in active}]
         remind = any(now - sent[k]["time"] >= REMIND for k in active if k in sent)
-        if not (new or done or remind or now - ch["last"] >= ALIVE):
+        if not (new or done or remind or person is None and now - ch["last"] >= ALIVE):
             ch.pop("error", None)
             continue
         old = [k for k in active if k not in new] if remind or new else []
@@ -192,7 +231,7 @@ def deliver(conf, d, state, host, now):
         else:
             subject, body = _("[VRAP] Kabar mingguan dari {host}", host=host), _("VRAP masih bekerja. {n} klien terdaftar, tidak ada masalah.", n=len(d["clients"]))
         try:
-            send(conf, name, subject, body + "\n\n" + _("Rincian ada di dashboard VRAP."))
+            send(conf, how, subject, body + "\n\n" + _("Rincian ada di dashboard VRAP."))
         except NotifyError as e:
             errors[name] = str(e)
             ch["error"] = ch.get("error") or now
@@ -207,6 +246,6 @@ def health(conf, state, now):
     """TIDAK ADA, OK, atau GAGAL: pengirim yang diam-diam mati harus terlihat di dashboard."""
     if not conf:
         return "TIDAK ADA"
-    if now - state.get("run", 0) > HOUR or any(now - c.get("error", now) > HOUR for c in state.get("channels", {}).values()):
+    if now - state.get("run", 0) > HOUR or any(now - c.get("error", now) > HOUR for n, c in state.get("channels", {}).items() if ":" not in n):
         return "GAGAL"
     return "OK"

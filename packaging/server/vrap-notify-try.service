@@ -1,0 +1,18 @@
+[Unit]
+Description=VRAP: send a notification test asked from the dashboard
+# Dipisah dari vrap-manager, yang sengaja tidak punya akses jaringan.
+StartLimitIntervalSec=60
+StartLimitBurst=20
+
+[Service]
+Type=oneshot
+User=vrap
+ExecStart=/usr/bin/vrap-server notify-try
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/vrap
+TimeoutStartSec=90

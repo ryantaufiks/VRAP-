@@ -1,0 +1,8 @@
+[Unit]
+Description=VRAP: watch for a notification test asked from the dashboard
+
+[Path]
+PathExists=/var/lib/vrap/notify-try.json
+
+[Install]
+WantedBy=paths.target

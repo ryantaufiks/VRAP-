@@ -34,7 +34,7 @@ class Handler(socketserver.StreamRequestHandler):
             out = {"error": str(x)}
         except (ConnectionError, TimeoutError):
             return
-        except Exception as x:  # satu permintaan yang rusak tidak boleh mematikan yang lain
+        except (Exception, SystemExit) as x:  # satu permintaan yang rusak tidak boleh mematikan yang lain
             print(f"error: {x!r}", file=sys.stderr, flush=True)
             out = {"error": "internal"}
         try:
@@ -46,7 +46,7 @@ class Handler(socketserver.StreamRequestHandler):
 def ask(op, path=None, **a):
     """Dipakai halaman web. Refused bila ditolak, OSError bila pengelolanya tidak berjalan."""
     with socket.socket(socket.AF_UNIX) as s:
-        s.settimeout(30)
+        s.settimeout(90 if op == "notify_save" else 30)  # pesan tes menunggu server email atau Telegram
         s.connect(path or SOCKET)
         s.sendall(json.dumps({"op": op} | a).encode() + b"\n")
         with s.makefile("rb") as f:

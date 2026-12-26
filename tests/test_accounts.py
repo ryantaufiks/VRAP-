@@ -61,12 +61,16 @@ class AccountsTest(unittest.TestCase):
     # ---------- isolasi
 
     def test_scope_hides_everything_of_other_clients(self):
+        for n in KNOWN:
+            self.m.pendings.add("keep", {"keep": [2, 7, 30]}, "bos@x.id", "x", self.now, n)
+        self.m.pendings.add("notify_off", {"channel": "email"}, "bos@x.id", "x", self.now)
         for role in ("engineer", "auditor", "client"):
             t = self.tokens[role]
             for d in (self.call("data", token=t), self.call("client", token=t, name="alfa")):
                 self.assertEqual([c["name"] for c in d["clients"]], ["alfa"])
                 self.assertEqual(d["days"], {"2026-01-01": [1, 0, 0]})  # jumlah total pun tidak membocorkan klien lain
-                self.assertEqual(set(d), {"generated", "clients", "days", "brand"})
+                self.assertEqual(set(d), {"generated", "clients", "days", "brand"} | ({"pending"} if role == "engineer" else set()))
+                self.assertEqual([p["client"] for p in d.get("pending", [])], ["alfa"] if role == "engineer" else [])
                 self.assertNotRegex(json.dumps(d), "(?i)beta")
             with mock.patch.object(self.m, "known", lambda: KNOWN):
                 self.refused("missing", "client", token=t, name="beta")

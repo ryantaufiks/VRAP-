@@ -234,7 +234,7 @@ Untuk akses lewat domain, pasang reverse proxy HTTPS (misalnya Caddy atau nginx)
 meneruskan ke `127.0.0.1:8470` dan mengirim `X-Forwarded-Proto: https`. Jangan pernah membukanya lewat HTTP biasa.
 
 - Bawaannya bahasa Inggris. Tautan di bawah menu mengganti ke bahasa Indonesia untuk browser itu saja.
-- Tidak ada tombol yang mengubah server backup. Yang bisa diatur di sini hanya akun. Data klien diterbitkan tiap menit, dan halaman yang terbuka
+- Klien, notifikasi, laporan, dan akun diatur di sini. Backup tidak bisa dibuka atau dihapus dari sini. Data klien diterbitkan tiap menit, dan halaman yang terbuka
   memperbarui dirinya sendiri tanpa dimuat ulang.
 - Ringkasan menampilkan berapa klien yang bisa dipulihkan dari backup terbaru, apa yang perlu ditindak, satu tanda per klien per hari
   selama 30 hari, waktu pulih dibanding target, dan kapan disk server penuh. Bulat hitam: semua lulus. Kotak merah: curiga atau gagal.
@@ -249,17 +249,26 @@ meneruskan ke `127.0.0.1:8470` dan mengirim `X-Forwarded-Proto: https`. Jangan p
 - Tiap halaman diperiksa terhadap WCAG 2.2 AA dengan axe-core dan keyboard, terang dan gelap, sampai lebar 320 piksel. Ini pemeriksaan
   kami sendiri, bukan sertifikasi pihak luar.
 
+### Pengaturan di dashboard
+
+- **Tambah klien:** membuat kunci, akun, dan tempat simpan. File pendaftarannya hanya bisa diunduh sekali, dalam 15 menit. Bila terlewat,
+  buat pendaftaran baru dari pengaturan klien. Sesudah itu buat ulang recovery kit.
+- **Notifikasi:** Telegram dan email. Tidak ada yang disimpan sebelum pesan tes terkirim. Saat tujuan diganti, tujuan lama diberi tahu. Token
+  dan sandi yang tersimpan tidak pernah ditampilkan lagi. Layanan pemeriksa hak akses tidak punya akses jaringan; pesan tes dikirim
+  layanan terpisah yang hanya berjalan sekali, `vrap-notify-try`.
+- **Peringatan per orang:** nyalakan "Kirim peringatan lewat email" di halaman "Pengguna dan peran". Tiap orang hanya dikabari tentang kliennya.
+- **Laporan:** unduh laporan bukti, dan atur nama perusahaan, kontak, serta zona waktu.
+
 ### Orang dan hak akses
 
 | | Pemilik | Teknisi | Auditor | Pengguna klien |
 |---|---|---|---|---|
 | Status dan laporan | semua klien | yang ditugaskan | yang ditugaskan | perusahaannya |
 | Catatan audit | semua | klien yang ditugaskan | klien yang ditugaskan | tidak |
-| Kondisi server | ya | tidak | tidak | tidak |
+| Mengubah batas dan lama simpan | semua | klien yang ditugaskan | tidak | tidak |
+| Kondisi server, menambah klien, notifikasi, identitas laporan | ya | tidak | tidak | tidak |
 | Mengatur orang | ya | tidak | tidak | tidak |
 | Membuka file di backup, menghapus backup | tidak seorang pun | tidak seorang pun | tidak seorang pun | tidak seorang pun |
-
-Untuk saat ini teknisi dan auditor melihat hal yang sama. Setelah pengaturan pindah ke dashboard, hanya teknisi yang bisa mengubahnya.
 
 - Pemilik selalu tepat satu orang. Klien yang tidak ditugaskan kepada seseorang disembunyikan, termasuk namanya.
 - Semua orang butuh sandi minimal 12 karakter dan kode 6 angka. Lima percobaan salah mengunci akun selama 15 menit.
@@ -268,6 +277,8 @@ Untuk saat ini teknisi dan auditor melihat hal yang sama. Setelah pengaturan pin
 - Catatan audit memuat tiap masuk, percobaan yang ditolak, perubahan dari dashboard dan terminal, serta backup yang mencurigakan atau gagal.
   `sudo vrap-server audit --verify` menemukan baris yang diubah atau dihapus di tengah. Yang tidak bisa dideteksi: penghapusan baris
   terbaru, atau penulisan ulang seluruhnya oleh orang yang punya akses root ke server.
+- Perubahan yang mengurangi perlindungan (masa simpan lebih pendek, mematikan notifikasi) butuh alasan dan kode 6 angka, mengirim
+  peringatan, dan baru berlaku setelah 24 jam. Sebelum itu bisa dibatalkan dari ringkasan. Perintah langsung di server tetap berlaku seketika.
 - Akun tidak ikut recovery kit. Setelah membangun ulang server, jalankan `user-add` lagi.
 - Memperbarui dari 0.12 atau lebih lama: sandi dashboard yang tunggal tidak berlaku lagi. Jalankan `user-add` sekali.
 

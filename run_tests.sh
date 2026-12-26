@@ -15,6 +15,7 @@ tests=$(echo tests.test_mssql.MssqlTest.test_full_flow
         grep -o 'def test_[a-z_]*' tests/test_offsite.py | sed 's/def /tests.test_offsite.OffsiteTest./'
         grep -o 'def test_[a-z_]*' tests/test_dashboard.py | sed 's/def /tests.test_dashboard.DashboardTest./'
         echo tests.test_accounts
+        echo tests.test_settings
         echo tests.test_notify
         echo tests.test_detect
         echo tests.test_limits
