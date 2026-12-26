@@ -6,14 +6,14 @@
 
 Backup terenkripsi yang tidak bisa dihapus agent, diuji pulih otomatis, dengan laporan bukti.
 
-**Status 0.11.0: prototipe.** Klien Linux dengan PostgreSQL. Agent Windows dengan SQL Server
+**Status 0.11.1: prototipe.** Klien Linux dengan PostgreSQL. Agent Windows dengan SQL Server
 sudah diuji di satu mesin Windows Server 2022 (Server Core) dengan SQL Server 2022 Express. Jangan dipakai untuk data klien sungguhan.
 
 ## Pasang server (Ubuntu 24.04 atau Debian 13)
 
 Sudah diuji: server utama di Ubuntu 24.04, server kedua di Debian 13, dan klien di keduanya, lewat jaringan antar dua VM.
 
-    sudo apt install ./vrap-server_0.11.0_amd64.deb
+    sudo apt install ./vrap-server_0.11.1_amd64.deb
     sudo vrap-server init --host backup.contoh.com
     sudo systemctl restart vrap-server
     sudo vrap-server add-client toko-a --tables customers,orders --out toko-a.enroll
@@ -22,7 +22,7 @@ Buka port TCP 8443 dari mesin klien. `toko-a.enroll` berisi kunci rahasia: kirim
 
 ## Pasang agent (di mesin klien)
 
-    sudo apt install ./vrap-agent_0.11.0_amd64.deb
+    sudo apt install ./vrap-agent_0.11.1_amd64.deb
 
 Buat pengguna database yang hanya bisa membaca (ganti `SANDI`):
 
@@ -64,7 +64,7 @@ Edisi `Developer` hanya boleh untuk pengembangan dan uji. Untuk layanan berbayar
 
 **Di Windows Server**, buka PowerShell sebagai Administrator dengan akun yang menjadi sysadmin SQL Server:
 
-    .\vrap-agent-0.11.0.exe setup --enroll toko-b.enroll --files D:\Data --database Toko
+    .\vrap-agent-0.11.1.exe setup --enroll toko-b.enroll --files D:\Data --database Toko
     & "C:\Program Files\VRAP Agent\vrap-agent.exe" backup
     del toko-b.enroll
 
@@ -104,7 +104,7 @@ tambahkan `--enroll toko-a.enroll`):
     sudo vrap-agent restore ID --to /srv/pulih --database toko_pulih --owner PENGGUNA_APLIKASI
 
 Di Windows, dari PowerShell sebagai Administrator dengan akun sysadmin SQL Server (untuk mesin pengganti, jalankan
-`.\vrap-agent-0.11.0.exe` dan tambahkan `--enroll toko-b.enroll`, serta `--instance SQLEXPRESS` bila perlu):
+`.\vrap-agent-0.11.1.exe` dan tambahkan `--enroll toko-b.enroll`, serta `--instance SQLEXPRESS` bila perlu):
 
     & "C:\Program Files\VRAP Agent\vrap-agent.exe" restore ID --to D:\Pulih --database Toko_Pulih
 

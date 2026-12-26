@@ -722,7 +722,7 @@ def enter_lab_profile():
     try:
         if (os.geteuid() == 0 and shutil.which("aa-exec")
                 and Path("/proc/self/attr/current").read_text().strip("\0\n") == "unconfined"
-                and "\nrap-lab " in "\n" + Path("/sys/kernel/security/apparmor/profiles").read_text()):
+                and "\nvrap-lab " in "\n" + Path("/sys/kernel/security/apparmor/profiles").read_text()):
             os.execvp("aa-exec", ["aa-exec", "-p", "vrap-lab", "--", *sys.argv])
     except OSError:
         pass  # tanpa AppArmor tidak ada yang perlu dimasuki

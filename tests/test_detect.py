@@ -1,5 +1,5 @@
 """Deteksi ransomware dan jadwal agent. Tidak butuh PostgreSQL, jadi ringan."""
-import gzip, os, random, shutil, subprocess, tempfile, unittest, zipfile
+import re, gzip, os, random, shutil, subprocess, tempfile, unittest, zipfile
 from pathlib import Path
 
 from vrap.agent import sha256
@@ -92,6 +92,22 @@ class ScheduleTest(unittest.TestCase):
                 self.assertEqual(f.stat().st_mode & 0o777, 0o644)
                 if shutil.which("systemd-analyze"):
                     subprocess.run(["systemd-analyze", "calendar", want], check=True, capture_output=True)
+
+
+class LabProfileTest(unittest.TestCase):
+    def test_manual_commands_enter_the_installed_profile(self):
+        """Nama profil di paket, di layanan, dan di perintah manual harus sama; bila tidak, sandbox diblokir di Ubuntu 24.04+."""
+        from unittest import mock
+        from vrap import server_cli as S
+        pack = Path(__file__).resolve().parent.parent / "packaging/server"
+        name = re.search(r"^profile (\S+) ", (pack / "apparmor").read_text(), re.M)[1]
+        self.assertIn(f"AppArmorProfile=-{name}\n", (pack / "vrap-verify.service").read_text())
+        self.assertIn(f"/etc/apparmor.d/{name}\n", (pack / "postinst").read_text())
+        files = {"/proc/self/attr/current": "unconfined\n", "/sys/kernel/security/apparmor/profiles": f"lain (enforce)\n{name} (unconfined)\n"}
+        with mock.patch.object(S.os, "geteuid", lambda: 0), mock.patch.object(S.shutil, "which", lambda x: x), \
+             mock.patch.object(S.Path, "read_text", lambda p: files[str(p)]), mock.patch.object(S.os, "execvp") as run:
+            S.enter_lab_profile()
+        self.assertEqual(run.call_args[0][1][:4], ["aa-exec", "-p", name, "--"])
 
 
 if __name__ == "__main__":
