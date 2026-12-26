@@ -25,10 +25,10 @@ def write_json(path, value):
 
 
 @contextmanager
-def lock(path):
+def lock(path, wait=False):
     with open(path, "w") as f:
         try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         except BlockingIOError:
             die("proses yang sama masih berjalan")
         yield

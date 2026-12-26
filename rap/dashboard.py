@@ -27,6 +27,8 @@ STATES = {
 }
 COPY = {"OK": ("good", "✓", "Terlindungi"), "TANPA KUNCI": ("warn", "!", "Tidak terkunci"), "TERTINGGAL": ("ser", "!", "Tertinggal"), "TIDAK ADA": ("warn", "–", "Tidak ada")}
 
+PLACES = {"folder": "Lokal", "server": "Server kedua", "s3": "Cloud"}
+
 CSS, JS = (Path(__file__).with_name(f"dashboard.{x}").read_text() for x in ("css", "js"))
 DAY = 86400
 VERDICTS = ("LULUS", "CURIGA", "GAGAL")
@@ -56,6 +58,12 @@ def icon(kind, mark):
 
 def badge(kind, mark, label):
     return f"<span class=st>{icon(kind, mark)}{e(_(label))}</span>"
+
+
+def copies(c):
+    """Kondisi gabungan, lalu tiap tempat salinannya."""
+    places = c.get("copies") or {}
+    return badge(*COPY[c["copy"]]) + (f"<br><span class='mut small'>{', '.join(_(PLACES[k]) + (' (!)' if v == 'TERTINGGAL' else '') for k, v in places.items())}</span>" if places else "")
 
 
 def state_badge(state):
@@ -135,6 +143,10 @@ def actions(d, cl, now):
     late = [c["name"] for c in cl if c["copy"] == "TERTINGGAL"]
     if late:
         h.append(note("ser", "!", _("<b>Salinan kedua tertinggal:</b> {names}. Periksa layanan <code>rap-offsite</code>.", names=e(", ".join(late)))))
+    for c in cl:
+        if c.get("full"):
+            h.append(note("crit", "×", _("<b>{name} mencapai batas {n} GB.</b> Backup baru ditolak. Periksa pertumbuhannya, lalu naikkan dengan "
+                                         "<code>rap-server limit</code>.", name=e(c["name"]), n=c["max_gb"])))
     if cl and not d["offsite"]:
         h.append(note("warn", "!", _("<b>Salinan kedua belum disiapkan.</b> Siapa pun yang menguasai server ini bisa menghapus semua backup. "
                       "Siapkan dengan <code>rap-server offsite-setup</code>.")))
@@ -294,7 +306,7 @@ def overview(d, now, demo=False):
             t.append(f"<tr><td><a href='/client/{e(c['name'])}'><b>{e(c['name'])}</b></a><td>{state_badge(c['state'])}<td>{strip(r[-7:])}"
                      f"<td><span title='{ts(c['last_backup'])}'>{ago(c['last_backup'], now)}</span>"
                      f"<td class=num>" + (f"{duration(v)} <span class='mut small'>{_('{pct} dari target', pct=f'{v / c["rto_target"]:.0%}')}</span>{meter(v, c['rto_target'])}" if r else "-") +
-                     f"<td>{ago(clean['backup_time'], now) if clean else _('tidak ada')}<td class=num>{size(c['size']) if c.get('size') else '-'}<td>{badge(*COPY[c['copy']])}</tr>")
+                     f"<td>{ago(clean['backup_time'], now) if clean else _('tidak ada')}<td class=num>{size(c['size']) if c.get('size') else '-'}<td>{copies(c)}</tr>")
         h.append(fresh("clients", "".join(t) + "</tbody></table></div>", "card"))
     return page(_("Ringkasan"), "".join(h), demo)
 
@@ -365,7 +377,7 @@ def detail(d, c, now, demo=False):
                   else _("batas {n} jam", n=c["max_age_hours"]))
              + tile(_("Waktu pulih terakhir"), duration(v) if rs else "-", _("target {n}", n=duration(c["rto_target"])) + (meter(v, c["rto_target"]) if rs else ""))
              + tile(_("Backup tersimpan"), local(f"{c['snapshots']:,}"), size(c["size"]) if c.get("size") else "")
-             + tile(_("Salinan kedua"), badge(*COPY[c["copy"]]), ""))
+             + tile(_("Salinan kedua"), copies(c), ""))
     h = [f"<p class=small><a href='/'>{_('Semua klien')}</a></p>", fresh("stale", stale_note(d, now), ""), "<div class=row>",
          fresh("hero", hero, "card pad hero s6"), fresh("tiles", facts, "tiles s6"), "</div>"]
     if len(rs) > 1:
@@ -459,7 +471,8 @@ def demo_data():
                        "signals": ["file umpan berubah: files/000_rekap_gaji.csv", "1284 file tampak terenkripsi, contoh: files/000_rekap_gaji.csv"] if v == "CURIGA" else []})
         clean = [r for r in rs if r["verdict"] == "LULUS"]
         return {"name": name, "state": state or (verdicts[-1] if verdicts else "BELUM ADA BACKUP"), "last_backup": rs[-1]["backup_time"] if rs else None,
-                "snapshots": len(rs), "max_age_hours": 26, "rto_target": rto, "clean": clean[-1] if clean else None, "copy": copy, "size": gb * 1e9, "reports": rs}
+                "snapshots": len(rs), "max_age_hours": 26, "rto_target": rto, "clean": clean[-1] if clean else None, "copy": copy,
+                "copies": {} if copy == "TIDAK ADA" else {"folder": "TANPA KUNCI", "s3": copy}, "size": gb * 1e9, "reports": rs}
     L = "LULUS"
     cl = [client("demo-clinic", [L] * 29 + ["CURIGA"], 212, age=1.2, gb=184), client("demo-retail", [L] * 24, 64, age=3.6, gb=42.5),
           client("demo-logistics", [L] * 11 + ["GAGAL"] + [L] * 9, 388, age=5.1, gb=231), client("demo-hotel", [L] * 16, 95, "TERLAMBAT", 53, gb=76),

@@ -168,6 +168,10 @@ class FolderStore:
     def get(self, key, version=None):
         return (self.root / key).read_bytes()
 
+    def discard(self, key):
+        self.check()
+        (self.root / key).unlink(missing_ok=True)
+
     def renew(self, key, version, until):
         pass
 

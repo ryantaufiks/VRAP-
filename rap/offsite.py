@@ -30,8 +30,11 @@ def valid(rel, body):
     return rel == "config" or hashlib.sha256(body).hexdigest() == Path(rel).name
 
 
-def sync(conf, name, repo, state_file):
-    """Unggah file baru dan perpanjang kunci yang tersisa kurang dari setengah masa simpan."""
+def sync(conf, name, repo, state_file, pruned=()):
+    """Unggah file baru dan perpanjang kunci yang tersisa kurang dari setengah masa simpan.
+
+    pruned: file yang dibuang oleh penghapusan backup lama. Hanya itu yang boleh ikut dihapus dari disk;
+    file yang hilang karena sebab lain justru alasan salinan ini ada."""
     store, keep = connect(conf), conf.get("retain_days", 30) * DAY
     state = json.loads(state_file.read_text()) if state_file.exists() else {"files": {}, "last_ok": 0}
     files, started, sent, renewed = state["files"], time.time(), 0, 0
@@ -63,6 +66,9 @@ def sync(conf, name, repo, state_file):
                 for r in pool.map(one, listing[stage]):
                     sent += r == "new"
                     renewed += r == "renew"
+        if hasattr(store, "discard"):
+            for rel in set(pruned) & set(there or ()) - {r for x in listing.values() for r in x}:
+                store.discard(f"{name}/{rel}")
         state["last_ok"] = started
     finally:
         write_json(state_file, state)

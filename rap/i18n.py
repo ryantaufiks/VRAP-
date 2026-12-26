@@ -21,6 +21,9 @@ EN = {
     "Terlindungi": "Protected",
     "Tidak terkunci": "Not locked",
     "Tertinggal": "Behind",
+    "Lokal": "Local", "Server kedua": "Second server", "Cloud": "Cloud",
+    "<b>{name} mencapai batas {n} GB.</b> Backup baru ditolak. Periksa pertumbuhannya, lalu naikkan dengan <code>rap-server limit</code>.":
+        "<b>{name} reached its {n} GB limit.</b> New backups are refused. Check the growth, then raise it with <code>rap-server limit</code>.",
     "Tidak ada": "None",
     # umum
     "belum pernah": "never",

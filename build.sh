@@ -35,7 +35,7 @@ P
 }
 build server "RAP: server backup append-only dan uji pemulihan" \
   "python3 (>= 3.10), libc6 (>= 2.34), passwd, postgresql, bubblewrap, openssl, ca-certificates" \
-  "__init__ util i18n agent repo lab lab_inner report s3 stores offsite notify dashboard server_cli" "restic rest-server rap-mssql" &
+  "__init__ util i18n agent repo lab lab_inner report s3 stores offsite retention notify dashboard server_cli" "restic rest-server rap-mssql" &
 S=$!
 build agent "RAP: agent backup klien" "python3 (>= 3.10), libc6 (>= 2.34), postgresql-client" \
   "__init__ util i18n agent repo report recover agent_cli" "restic"

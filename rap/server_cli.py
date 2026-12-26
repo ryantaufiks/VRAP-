@@ -1,8 +1,8 @@
 """Perintah rap-server."""
-import argparse, base64, hashlib, ipaddress, json, os, pwd, re, secrets, shutil, signal, subprocess, sys, time
+import argparse, base64, fcntl, hashlib, ipaddress, json, os, pwd, re, secrets, shutil, signal, subprocess, sys, time
 from pathlib import Path
 
-from . import dashboard, notify, offsite, stores
+from . import dashboard, notify, offsite, retention, stores
 from .i18n import LANGS, lang
 from .lab import PG_BIN, restore_in_sandbox
 from .repo import BIN, restic, server_snapshots, server_verify
@@ -106,7 +106,7 @@ def cmd_add_client(a):
         "key": key, "every_hours": a.every_hours, "policy": {
             "engine": a.engine, "tables": tables, "rto_seconds": a.rto, "timeout": 3600, "checks": [],
             "canaries": {f"files/{CANARY}": hashlib.sha256(canary.encode()).hexdigest()}},
-        "max_age_hours": a.max_age_hours or a.every_hours + 2}  # dua jam: satu backup boleh terlewat sebelum alarm
+        "max_gb": a.max_gb, "keep": retention.KEEP, "max_age_hours": a.max_age_hours or a.every_hours + 2}  # dua jam: satu backup boleh terlewat sebelum alarm
     write_json(STATE / "clients" / f"{a.name}.json", c)
     add_login(a.name, password)
     write_enrollment(cfg, a, c, password, canary)
@@ -130,8 +130,6 @@ def cmd_renew_client(a):
     if canary is None:
         die("file umpan asli tidak ada di backup mana pun; daftarkan sebagai klien baru")
     password = secrets.token_hex(24)
-    ht = STATE / "htpasswd"
-    write_private(ht, "".join(x for x in ht.read_text().splitlines(True) if not x.startswith(a.name + ":")))
     add_login(a.name, password)
     write_enrollment(cfg, a, c, password, canary)
     print(f"File pendaftaran baru: {a.out}\nSandi agent lama langsung tidak berlaku. Kunci enkripsi backup tetap sama.\n"
@@ -145,8 +143,24 @@ def write_enrollment(cfg, a, c, password, canary):
     a.out_file.close()
 
 
+def wait_clock():
+    """Waktu terima menentukan urutan titik pulih, sedangkan laptop dan mini PC sering menyala dengan jam yang salah."""
+    seen = max((p.stat().st_mtime for g in ("*/snapshots/*", "salinan_*/*/snapshots/*") for p in (STATE / "repos").glob(g)), default=0)
+    sync, start, told = Path("/run/systemd/timesync"), time.monotonic(), False
+    while (waited := time.monotonic() - start) < 900:
+        behind = time.time() < seen - 60
+        if not behind and not (waited < 300 and sync.is_dir() and not (sync / "synchronized").exists()):
+            return
+        if not told:
+            told = True
+            print("Menunggu jam server benar sebelum menerima backup...", flush=True)
+        time.sleep(2)
+    print("PERHATIAN: jam server lebih lambat dari backup terakhir. Periksa tanggalnya dengan: timedatectl", flush=True)
+
+
 def cmd_serve(a):
     cfg = config()
+    wait_clock()
     cmd = [str(BIN / "rest-server"), "--append-only", "--private-repos", "--path", str(STATE / "repos"),
            "--htpasswd-file", str(STATE / "htpasswd"), "--listen", f":{cfg['port']}", "--tls",
            "--tls-cert", str(STATE / "tls.crt"), "--tls-key", str(STATE / "tls.key")]
@@ -235,22 +249,39 @@ def cmd_verify(a):
     sys.exit(1 if failed else 0)
 
 
-def offsite_conf():
+def offsite_confs():
+    """{jenis: pengaturan}: paling banyak satu tempat tiap jenis, misalnya disk lokal dan cloud sekaligus."""
     p = STATE / "offsite.json"
-    return json.loads(p.read_text()) if p.exists() else None
+    c = json.loads(p.read_text()) if p.exists() else {}
+    if "type" in c or "endpoint" in c:  # sebelum 0.10 hanya bisa satu tempat
+        kind = c.get("type", "s3")
+        for old in (STATE / "offsite").glob("*.json"):
+            old.replace(copy_file(kind, old.stem))
+        c = {kind: c}
+        write_json(p, c)
+    return c
+
+
+def copy_file(kind, name):
+    d = STATE / "offsite" / kind
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return d / f"{name}.json"
+
+
+def copy_states(name, off):
+    return {k: "TERTINGGAL" if offsite.lagging(STATE / "repos" / name, copy_file(k, name))
+            else "OK" if stores.STORES[k].locked else "TANPA KUNCI" for k in off}
 
 
 def copy_state(name, off):
-    if not off:
-        return "TIDAK ADA"
-    if offsite.lagging(STATE / "repos" / name, STATE / "offsite" / f"{name}.json"):
-        return "TERTINGGAL"
-    return "OK" if stores.STORES[off.get("type", "s3")].locked else "TANPA KUNCI"
+    """Gabungan semua tempat: satu yang tertinggal perlu dilihat, satu yang terkunci sudah cukup melindungi."""
+    states = copy_states(name, off).values()
+    return next((s for s in ("TERTINGGAL", "OK", "TANPA KUNCI") if s in states), "TIDAK ADA")
 
 
 def cmd_status(a):
     config()
-    off = offsite_conf()
+    off = offsite_confs()
     print(f"{'KLIEN':<24}{'STATUS':<19}{'SALINAN KEDUA':<15}{'BACKUP TERAKHIR':<26}TITIK PULIH BERSIH")
     for name in clients():
         state, last, clean = health(name)
@@ -272,13 +303,14 @@ def load(name, default=None):
     return json.loads(p.read_text()) if p.exists() else default
 
 
-def summary():
+def summary(sizes=None):
     """Ringkasan untuk dashboard dan notifikasi. Field dipilih satu per satu supaya kunci tidak pernah ikut."""
-    off, out = offsite_conf(), []
+    off, out = offsite_confs(), []
     fields = ("id", "client", "backup_time", "tested_at", "verdict", "rto_seconds", "rto_target", "problems", "signals")
     brief = lambda r: {k: r[k] for k in fields} | {
         "checks": [{k: c[k] for k in ("name", "expect", "got", "ok")} for c in r["checks"]]}
     metrics, days, now = load("metrics.json", {}), {}, time.time()
+    sizes = sizes or metrics.get("sizes", {})
     for name in clients():
         c = json.loads((STATE / "clients" / f"{name}.json").read_text())
         state, last, clean = health(name)
@@ -288,14 +320,15 @@ def summary():
         out.append({"name": name, "state": state, "last_backup": last, "clean": clean and brief(clean),
                     "snapshots": len(server_snapshots(STATE / "repos" / name)), "max_age_hours": c["max_age_hours"],
                     "rto_target": c["policy"]["rto_seconds"], "reports": [brief(r) for r in reports[-90:]],
-                    "copy": copy_state(name, off), "size": metrics.get("sizes", {}).get(name)})
+                    "copy": copy_state(name, off),
+                    "copies": copy_states(name, off), "size": sizes.get(name), "max_gb": c.get("max_gb"), "full": is_full(name, sizes.get(name, 0))})
     disk = shutil.disk_usage(STATE)
     return {"generated": time.time(), "disk": {"free": disk.free, "total": disk.total}, "offsite": bool(off), "kit_ok": kit_ok(),
             "notify": notify.health(load("notify.json"), load("notify-state.json", {}), time.time()), "clients": out,
             "days": days, "history": metrics.get("disk", [])}
 
 
-def record_metrics():
+def record_metrics(sizes):
     """Tiap jam: ruang terpakai dan ukuran repo tiap klien, untuk grafik dan perkiraan kapan disk penuh."""
     try:
         m = load("metrics.json", {})
@@ -305,7 +338,6 @@ def record_metrics():
     now, disk = time.time(), m.get("disk", [])
     if disk and 0 <= now - disk[-1][0] < 3600 and set(m["sizes"]) == set(clients()):
         return
-    sizes = {name: sum(p.stat().st_size for d in ("data", "index") for p in (STATE / "repos" / name / d).rglob("*") if p.is_file()) for name in clients()}
     du = shutil.disk_usage(STATE)
     disk = [x for x in disk if now - 31 * 86400 < x[0] <= now] + [[now, du.total - du.free]]
     write_json(STATE / "metrics.json", {"disk": disk, "sizes": sizes})
@@ -314,8 +346,10 @@ def record_metrics():
 def cmd_publish(a):
     config()
     stores.write_receipts(STATE / "repos")
-    record_metrics()
-    write_private(WEB / "data.json", json.dumps(summary()), 0o640)
+    sizes = {name: used(name) for name in clients()}
+    enforce_limits(sizes)
+    record_metrics(sizes)
+    write_private(WEB / "data.json", json.dumps(summary(sizes)), 0o640)
 
 
 def cmd_notify_setup(a):
@@ -370,11 +404,54 @@ def cmd_dashboard(a):
         die(f"port {a.port} tidak bisa dipakai: {e.strerror}")
 
 
+def edit_logins(change):
+    """change: {nama: baris} -> diubah di tempat. Baris berawalan # adalah klien yang sedang ditolak."""
+    with lock(STATE / "htpasswd.lock", wait=True):
+        old = (STATE / "htpasswd").read_text()
+        lines = {x.lstrip("#").split(":")[0]: x for x in old.splitlines()}
+        change(lines)
+        new = "".join(x + "\n" for x in lines.values())
+        if new != old:
+            write_private(STATE / "htpasswd", new)
+            reload_server()
+
+
 def add_login(name, password):
     # SHA-1 cukup di sini: sandi acak 192 bit tidak bisa ditebak, dan bcrypt hilang dari Python 3.13.
-    ht = STATE / "htpasswd"
-    write_private(ht, ht.read_text() + f"{name}:{{SHA}}{base64.b64encode(hashlib.sha1(password.encode()).digest()).decode()}\n")
-    reload_server()
+    line = f"{name}:{{SHA}}{base64.b64encode(hashlib.sha1(password.encode()).digest()).decode()}"
+    edit_logins(lambda lines: lines.update({name: line}))
+
+
+def allow(name, yes):
+    """Terima atau tolak semua permintaan satu klien, tanpa mengganti sandinya."""
+    edit_logins(lambda lines: name in lines and lines.update({name: ("" if yes else "#") + lines[name].lstrip("#")}))
+
+
+def used(name):
+    """Ukuran repo di disk. File bisa hilang saat dihitung karena backup lama sedang dibuang."""
+    total = 0
+    for p in (STATE / "repos" / name).rglob("*"):
+        try:
+            total += p.stat().st_size if p.is_file() else 0
+        except FileNotFoundError:
+            pass
+    return total
+
+
+def is_full(name, size):
+    limit = json.loads((STATE / "clients" / f"{name}.json").read_text()).get("max_gb")
+    return bool(limit) and size >= limit * 10**9
+
+
+def enforce_limits(sizes):
+    """Tiap menit. Satu klien yang dibajak tidak boleh memenuhi disk dan menghentikan backup klien lain."""
+    with open(STATE / "retention.lock", "w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return  # sedang membuang backup lama; penolakan sementara diatur di sana
+        for name, size in sizes.items():
+            allow(name, not is_full(name, size))
 
 
 def base_url(cfg):
@@ -439,29 +516,111 @@ def cmd_offsite_setup(a):
         die(f"penyimpanan kedua ditolak: {e}")
     make_dirs()  # server lama yang di-upgrade belum punya folder offsite
     with lock(STATE / "offsite.lock"):
-        old = offsite_conf()
+        confs = offsite_confs()
+        old = confs.get(conf["type"])
         if old and stores.target(old) != stores.target(conf):  # catatan lama tidak berlaku di tempat baru
-            for p in (STATE / "offsite").glob("*.json"):
+            for p in (STATE / "offsite" / conf["type"]).glob("*.json"):
                 p.unlink()
-        write_json(STATE / "offsite.json", conf)
+        write_json(STATE / "offsite.json", confs | {conf["type"]: conf})
     print({"s3": f"Kunci terbukti: objek uji tidak bisa dihapus. Salinan dikunci {conf.get('retain_days')} hari.",
            "server": "Perlindungan terbukti: server kedua menolak penghapusan. Jaga agar akses admin kedua server berbeda.",
            "folder": "PERHATIAN: disk ini TIDAK terkunci. Salinan melindungi dari disk rusak, bukan dari peretas yang menguasai server ini."}[conf["type"]]
           + "\nSalin sekarang: sudo systemctl start rap-offsite\nLalu buat recovery kit: sudo rap-server recovery-kit --out FILE")
 
 
+def cmd_offsite_remove(a):
+    config()
+    with lock(STATE / "offsite.lock"):
+        confs = offsite_confs()
+        if a.kind not in confs:
+            die(f"tidak ada salinan jenis {a.kind}; yang aktif: {', '.join(confs) or '-'}")
+        del confs[a.kind]
+        shutil.rmtree(STATE / "offsite" / a.kind, ignore_errors=True)
+        write_json(STATE / "offsite.json", confs) if confs else (STATE / "offsite.json").unlink()
+    print(f"Penyalinan ke {a.kind} dihentikan. Salinan yang sudah ada di sana tidak dihapus. Buat ulang recovery kit.")
+
+
+def cmd_limit(a):
+    config()
+    if a.name not in clients():
+        die(f"klien {a.name} tidak ada")
+    p = STATE / "clients" / f"{a.name}.json"
+    c = json.loads(p.read_text())
+    if a.max_gb is not None:
+        c["max_gb"] = a.max_gb or None
+    if a.keep:
+        try:
+            c["keep"] = [int(x) for x in a.keep.split(",")]
+            full, daily, monthly = c["keep"]
+        except ValueError:
+            die("--keep harus tiga angka hari, misalnya 2,30,365")
+        if not 1 <= full <= daily <= monthly:
+            die("--keep harus urut dari kecil ke besar, minimal 1")
+    write_json(p, c)
+    size = used(a.name)
+    enforce_limits({a.name: size})
+    full, daily, monthly = c.get("keep", retention.KEEP)
+    print(f"{a.name}: terpakai {size / 1e9:.1f} GB dari batas {c.get('max_gb') or 'tanpa batas'}{' GB' if c.get('max_gb') else ''}.\n"
+          f"Backup disimpan semua selama {full} hari, lalu satu per hari sampai {daily} hari, lalu satu per bulan sampai {monthly} hari.")
+
+
+def receiving(repo):
+    """Agent memasang kunci selama mengirim, dan memperbaruinya tiap lima menit."""
+    return any(time.time() - p.stat().st_mtime < 1800 for p in (repo / "locks").glob("*"))
+
+
+def cmd_prune(a):
+    """Buang backup lama. Hanya server yang bisa; agent tetap tidak punya jalan untuk menghapus."""
+    config()
+    use_disk_tmp()
+    failed = False
+    with lock(STATE / "retention.lock"), lock(STATE / "verify.lock", wait=True), lock(STATE / "offsite.lock", wait=True):
+        for name in clients():
+            repo, c = STATE / "repos" / name, json.loads((STATE / "clients" / f"{name}.json").read_text())
+            snaps = server_snapshots(repo)
+            drop = retention.choose(snaps, {r["snapshot"]: r["verdict"] for r in load_reports(name)}, c.get("keep", retention.KEEP))
+            print(f"{name}: {len(drop)} dari {len(snaps)} backup sudah boleh dibuang" + (" (hanya simulasi)" if a.dry_run else ""))
+            if a.dry_run or not drop:
+                continue
+            size = used(name)
+            try:
+                # Backup yang masuk bersamaan bisa merujuk data yang sedang dibuang, jadi klien ini ditolak dulu sebentar.
+                allow(name, False)
+                time.sleep(1)
+                if receiving(repo):
+                    print("  dilewati: sedang menerima backup, dicoba lagi besok")
+                    continue
+                before = {r for s in offsite.STAGES for r in offsite.repo_files(repo, s)}
+                restic(repo, c["key"], "unlock", "--remove-all")
+                restic(repo, c["key"], "forget", "--prune", "--max-repack-size", "2G", *drop)
+                if "folder" in offsite_confs():  # salinan di disk ikut dirapikan; yang terkunci memang tidak bisa
+                    gone = before - {r for s in offsite.STAGES for r in offsite.repo_files(repo, s)}
+                    write_json(STATE / f"pruned-{name}.json", sorted(gone | set(load(f"pruned-{name}.json", []))))
+                size, now = used(name), size
+                print(f"  dibuang, {(now - size) / 1e6:.0f} MB kembali kosong")
+            except (RuntimeError, OSError) as e:
+                print(f"PERHATIAN: {name} gagal dirapikan: {e}")
+                failed = True
+            finally:
+                allow(name, not is_full(name, size))
+    sys.exit(1 if failed else 0)
+
+
 def cmd_offsite_sync(a):
     config()
-    conf = offsite_conf() or die("salinan kedua belum disiapkan; lihat: rap-server offsite-setup --help")
+    confs = offsite_confs() or die("salinan kedua belum disiapkan; lihat: rap-server offsite-setup --help")
     failed = False
     with lock(STATE / "offsite.lock"):
-        for name in clients():
-            try:
-                sent, renewed = offsite.sync(conf, name, STATE / "repos" / name, STATE / "offsite" / f"{name}.json")
-                print(f"{name}: {sent} file baru disalin, {renewed} kunci diperpanjang")
-            except (S3Error, ValueError, OSError) as e:
-                print(f"PERHATIAN: {name} gagal disalin: {e}")
-                failed = True
+        for kind, conf in confs.items():  # satu tempat yang bermasalah tidak menghentikan yang lain
+            for name in clients():
+                try:
+                    sent, renewed = offsite.sync(conf, name, STATE / "repos" / name, copy_file(kind, name), load(f"pruned-{name}.json", []))
+                    print(f"{name} -> {kind}: {sent} file baru disalin, {renewed} kunci diperpanjang")
+                    if kind == "folder":
+                        (STATE / f"pruned-{name}.json").unlink(missing_ok=True)
+                except (S3Error, ValueError, OSError) as e:
+                    print(f"PERHATIAN: {name} gagal disalin ke {kind}: {e}")
+                    failed = True
     sys.exit(1 if failed else 0)
 
 
@@ -470,7 +629,9 @@ KIT_FILES = ("server.json", "offsite.json", "notify.json", "htpasswd", "tls.crt"
 
 def kit_content():
     files = [STATE / n for n in KIT_FILES if (STATE / n).exists()] + sorted((STATE / "clients").glob("*.json"))
-    return {str(p.relative_to(STATE)): p.read_text() for p in files}
+    kit = {str(p.relative_to(STATE)): p.read_text() for p in files}
+    # Klien yang sedang ditolak tidak membuat kit usang, dan harus diterima lagi di server baru.
+    return kit | {"htpasswd": re.sub(r"(?m)^#", "", kit["htpasswd"])}
 
 
 def kit_digest():
@@ -492,9 +653,15 @@ def cmd_offsite_restore(a):
     try:
         kit = json.loads(a.kit_text)
         files = kit["files"]
-        conf = json.loads(files["offsite.json"])
-    except (ValueError, KeyError) as e:
-        die(f"recovery kit tidak valid atau dibuat sebelum salinan kedua disiapkan: {e!r}")
+        confs = json.loads(files["offsite.json"])
+        if "type" in confs or "endpoint" in confs:  # kit sebelum 0.10
+            confs = {confs.get("type", "s3"): confs}
+        # Yang terkunci didahulukan: peretas yang menghancurkan server lama tidak bisa mengubahnya.
+        kind = a.source or next(k for k in ("server", "s3", "folder") if k in confs)
+        conf = confs[kind]
+    except (ValueError, KeyError, StopIteration) as e:
+        die(f"recovery kit tidak valid, atau tidak memuat salinan yang diminta: {e!r}")
+    print(f"Memulihkan dari: {kind}")
     names = [re.fullmatch(r"clients/([a-z0-9][a-z0-9-]*)\.json", n) for n in files]
     if any(not m and n not in KIT_FILES for m, n in zip(names, files)):
         die("recovery kit berisi file yang tidak dikenal")
@@ -504,9 +671,10 @@ def cmd_offsite_restore(a):
         if repo.exists():  # sisa percobaan pemulihan yang terputus; server.json belum ada, jadi aman diulang
             shutil.rmtree(repo)
         try:
-            n, bad = offsite.restore(conf, name, repo, STATE / "offsite" / f"{name}.json")
+            n, bad = offsite.restore(conf, name, repo, copy_file(kind, name))
         except (S3Error, ValueError, OSError) as e:
-            die(f"pemulihan {name} gagal: {e}. Jalankan lagi perintah yang sama untuk mengulang.")
+            die(f"pemulihan {name} gagal: {e}. Jalankan lagi perintah yang sama untuk mengulang"
+                + (f", atau pakai --from {' / '.join(k for k in confs if k != kind)}." if len(confs) > 1 else "."))
         print(f"{name}: {n} file dipulihkan" + (f", {bad} versi palsu atau rusak diabaikan" if bad else ""))
     if "notify.json" in files:  # pengirim baru dianggap mati bila satu jam ke depan belum juga berjalan
         write_json(STATE / "notify-state.json", {"run": time.time()})
@@ -577,6 +745,7 @@ def main():
     c.add_argument("--rto", type=int, default=3600, help="target waktu pulih (detik)")
     c.add_argument("--every-hours", type=int, default=1, help="jarak antar backup dalam jam, 1 sampai 24 (bawaan: 1)")
     c.add_argument("--max-age-hours", type=int, help="batas usia backup sebelum dianggap terlambat (bawaan: jarak backup + 2)")
+    c.add_argument("--max-gb", type=int, default=20, help="batas penyimpanan klien ini (bawaan: 20)")
     c.add_argument("--out", required=True, help="file pendaftaran untuk agent")
     c = s.add_parser("mssql-setup", help="siapkan lab SQL Server untuk klien Windows")
     c.add_argument("--edition", required=True, help="Developer (hanya uji), Express, Standard, ..., atau kunci produk")
@@ -606,6 +775,15 @@ def main():
     c.add_argument("--out", required=True)
     c = s.add_parser("offsite-restore", help="bangun ulang server kosong dari salinan kedua")
     c.add_argument("--kit", required=True)
+    c.add_argument("--from", dest="source", choices=tuple(stores.STORES), help="salinan yang dipakai (bawaan: yang terkunci lebih dulu)")
+    c = s.add_parser("offsite-remove", help="berhenti menyalin ke satu tempat")
+    c.add_argument("kind", choices=tuple(stores.STORES))
+    c = s.add_parser("limit", help="lihat atau ubah batas penyimpanan dan lama simpan satu klien")
+    c.add_argument("name")
+    c.add_argument("--max-gb", type=int, help="0 berarti tanpa batas")
+    c.add_argument("--keep", metavar="SEMUA,HARIAN,BULANAN", help="lama simpan dalam hari (bawaan: 2,30,365)")
+    c = s.add_parser("prune", help="buang backup lama sesuai lama simpan (otomatis tiap hari)")
+    c.add_argument("--dry-run", action="store_true", help="tampilkan saja")
     c = s.add_parser("notify-setup", help="atur peringatan lewat email dan Telegram")
     c.add_argument("--config", required=True, help="file pengaturan; contohnya di README")
     s.add_parser("notify", help="kirim peringatan yang perlu dikirim (dipakai systemd)")

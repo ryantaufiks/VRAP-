@@ -120,6 +120,11 @@ def conditions(d):
         elif c["state"] == "BELUM DIUJI":  # normal selama beberapa jam; lebih lama berarti lab bermasalah
             out[f"{n}:belum-diuji"] = (6 * HOUR, True, f"{n}: backup terbaru belum juga diuji pulih. Periksa: rap-server doctor",
                                        f"{n}: backup terbaru sudah diuji.")
+        if c.get("full"):
+            out[f"{n}:batas|penuh"] = (0, True, f"{n}: batas penyimpanan {c['max_gb']} GB tercapai, backup baru ditolak. Periksa apakah pertumbuhannya wajar, "
+                                       f"lalu naikkan dengan: rap-server limit {n} --max-gb ANGKA", f"{n}: penyimpanan kembali di bawah batas.")
+        elif c.get("max_gb") and (c["size"] or 0) > .8 * c["max_gb"] * 1e9:
+            out[f"{n}:batas|hampir"] = (0, False, f"{n}: penyimpanan sudah lebih dari 80% dari batas {c['max_gb']} GB.", f"{n}: penyimpanan kembali di bawah 80%.")
         if c["copy"] == "TERTINGGAL":  # sudah memperhitungkan tenggang 3 jam
             out[f"{n}:salinan"] = (0, False, f"{n}: salinan kedua tertinggal lebih dari 3 jam.", f"{n}: salinan kedua sudah lengkap.")
     free = d["disk"]["free"] / d["disk"]["total"]

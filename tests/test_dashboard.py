@@ -19,7 +19,8 @@ class DashboardTest(unittest.TestCase):
         self.web.mkdir()
         (self.state / "server.json").write_text('{"host": "x", "port": 1}')
         (self.state / "htpasswd").write_text("toko:{SHA}RAHASIA-HT\n")
-        (self.state / "offsite.json").write_text('{"secret_key": "RAHASIA-S3"}')
+        (self.state / "offsite.json").write_text(json.dumps(
+            {"s3": {"type": "s3", "endpoint": "https://s3.contoh", "bucket": "b", "access_key": "RAHASIA-ID", "secret_key": "RAHASIA-S3"}}))
         (self.state / "clients/toko.json").write_text(json.dumps(
             {"key": "RAHASIA-KUNCI", "max_age_hours": 26, "policy": {"rto_seconds": 60, "canaries": {"RAHASIA-UMPAN": "x"}}}))
         now = time.time()
@@ -166,7 +167,7 @@ class DashboardTest(unittest.TestCase):
         D.overview(old, now)
 
     def test_every_text_is_translated(self):
-        texts = {v for s in D.STATES.values() for v in s[3:] if v} | {v[2] for v in D.COPY.values()} | {"LULUS", "CURIGA", "GAGAL"}
+        texts = {v for s in D.STATES.values() for v in s[3:] if v} | {v[2] for v in D.COPY.values()} | set(D.PLACES.values()) | {"LULUS", "CURIGA", "GAGAL"}
         for mod in (D, report):
             for n in ast.walk(ast.parse(Path(mod.__file__).read_text())):
                 if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "_" and isinstance(n.args[0], ast.Constant):

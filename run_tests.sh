@@ -16,6 +16,7 @@ tests=$(echo tests.test_mssql.MssqlTest.test_full_flow
         grep -o 'def test_[a-z_]*' tests/test_dashboard.py | sed 's/def /tests.test_dashboard.DashboardTest./'
         echo tests.test_notify
         echo tests.test_detect
+        echo tests.test_limits
         grep -o 'def test_[a-z_]*' tests/test_lab.py | sed 's/def /tests.test_lab.LabTest./'
         echo tests.test_mssql.MssqlLabTest.test_corrupt_bak_fails)
 # --hemat FILE: satu per satu di 2 inti, hasil dicatat ke FILE. Tes yang sudah LULUS di FILE dilewati, jadi bisa dilanjutkan.

@@ -15,8 +15,8 @@ if [ "$1" = configure ]; then
   fi
   if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
-    systemctl enable rap-server.service rap-dashboard.service rap-verify.timer rap-offsite.timer rap-publish.timer rap-notify.timer
-    systemctl restart rap-server.service rap-dashboard.service rap-verify.timer rap-offsite.timer rap-publish.timer rap-notify.timer
+    systemctl enable rap-server.service rap-dashboard.service rap-verify.timer rap-offsite.timer rap-prune.timer rap-publish.timer rap-notify.timer
+    systemctl restart rap-server.service rap-dashboard.service rap-verify.timer rap-offsite.timer rap-prune.timer rap-publish.timer rap-notify.timer
   fi
   [ -e /var/lib/rap/server.json ] || echo "Langkah berikut: sudo rap-server init --host NAMA_ATAU_IP"
 fi

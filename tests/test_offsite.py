@@ -71,7 +71,7 @@ class OffsiteTest(unittest.TestCase):
         crt = (self.state / "tls.crt").read_text()
 
         # Penyerang: hapus semua versi, pasang delete marker, timpa semua objek, lalu hapus isi server.
-        s3 = stores.connect(json.loads((self.state / "offsite.json").read_text())).s3
+        s3 = stores.connect(json.loads((self.state / "offsite.json").read_text())["s3"]).s3
         listing = list(s3.versions("toko/"))
         self.assertGreater(len(listing), 8)
         for key, version, _ in listing:
@@ -103,14 +103,14 @@ class OffsiteTest(unittest.TestCase):
         (self.files / canary["name"]).write_text(canary["content"])
         self.backup("a")
 
-    def rebuild(self):
+    def rebuild(self, *source):
         """Server utama hilang total, lalu dibangun ulang dari kit."""
         shutil.rmtree(self.state)
         self.state.mkdir()
         time.sleep(1.1)
-        out = self.cli("offsite-restore", "--kit", self.work / "kit")
+        out = self.cli("offsite-restore", "--kit", self.work / "kit", *source)
         self.assertRegex(out, r"toko: [1-9]\d* file dipulihkan")
-        self.assertTrue(json.loads((self.state / "offsite/toko.json").read_text())["files"])
+        self.assertTrue(json.loads(next((self.state / "offsite").glob("*/toko.json")).read_text())["files"])
         self.assertIn(" LULUS ", self.cli("verify"))
         self.assertNotIn("recovery kit", self.cli("status"))  # kit yang baru dipakai tidak disebut usang
         return out
@@ -151,7 +151,7 @@ class OffsiteTest(unittest.TestCase):
             self.on(second, "publish")
 
         # Penyerang memegang server utama beserta sandi salinannya.
-        conf = json.loads((self.state / "offsite.json").read_text())
+        conf = json.loads((self.state / "offsite.json").read_text())["server"]
         store, repo = stores.connect(conf), second / "repos/salinan_utama/toko"
         before = {str(p.relative_to(repo)): p.read_bytes() for p in repo.rglob("*") if p.is_file()}
         self.assertEqual(set(before), set(store.present("toko")))
@@ -173,11 +173,11 @@ class OffsiteTest(unittest.TestCase):
         self.assertEqual({str(p.relative_to(repo)): p.read_bytes() for p in repo.rglob("*") if p.is_file()}, before)
         self.assertNotIn("PERHATIAN", self.rebuild())
         self.assertEqual((self.state / "repos/toko/snapshots" / snap.name).stat().st_mtime, received)
-        (self.state / "offsite/toko.json").unlink()  # catatan hilang: dicocokkan lagi, bukan gagal
+        (self.state / "offsite/server/toko.json").unlink()  # catatan hilang: dicocokkan lagi, bukan gagal
         self.cli("offsite-sync")
         self.assertIn("accept-copies", self.cli("offsite-setup", "--server", self.work / "e", ok=False))
 
-    def test_folder_and_switching(self):
+    def test_local_and_cloud_together(self):
         disk = next((d for d in ("/dev/shm", "/tmp") if os.stat(d).st_dev != os.stat(self.work).st_dev), None)
         if not disk:
             self.skipTest("tidak ada disk kedua")
@@ -192,8 +192,10 @@ class OffsiteTest(unittest.TestCase):
         self.setup_offsite(self.store())
         self.cli("offsite-sync")
         self.assertIn("TIDAK terkunci", self.cli("offsite-setup", "--folder", disk))
-        self.assertNotIn(" 0 file baru", self.cli("offsite-sync"))  # tujuan baru: semuanya disalin lagi
-        self.assertIn("TANPA KUNCI", self.cli("status"))
+        out = self.cli("offsite-sync")  # cloud sudah lengkap, disk baru diisi penuh
+        self.assertRegex(out, r"toko -> s3: 0 file baru")
+        self.assertRegex(out, r"toko -> folder: [1-9]")
+        self.assertRegex(self.cli("status"), r"BELUM DIUJI +OK ")  # satu salinan terkunci sudah melindungi
         self.cli("recovery-kit", "--out", self.work / "kit")
         snap, = (disk / "toko/snapshots").iterdir()
         snap.unlink()
@@ -201,14 +203,32 @@ class OffsiteTest(unittest.TestCase):
         self.assertTrue(snap.exists())
         disk.rename(disk.with_name("lepas"))  # disk terlepas: folder kosong di disk utama tidak boleh terisi
         disk.mkdir()
-        self.assertIn("tidak terpasang", self.cli("offsite-sync", ok=False))
+        out = self.cli("offsite-sync", ok=False)
+        self.assertIn("tidak terpasang", out)
+        self.assertIn("toko -> s3:", out)  # cloud tetap jalan walau disk terlepas
         self.assertEqual(list(disk.iterdir()), [])
         disk.rmdir()
         disk.with_name("lepas").rename(disk)
         junk = disk / "toko/data/00" / ("0" * 64)
         junk.parent.mkdir(exist_ok=True)
         junk.write_bytes(b"rusak")
-        self.assertIn("1 versi palsu atau rusak", self.rebuild())
+        self.assertIn("Memulihkan dari: s3", self.rebuild())  # yang terkunci didahulukan
+        self.assertIn("1 versi palsu atau rusak", self.rebuild("--from", "folder"))
+        self.cli("offsite-remove", "s3")
+        self.assertIn("TANPA KUNCI", self.cli("status"))
+        self.assertIn("tidak ada salinan", self.cli("offsite-remove", "s3", ok=False))
+
+    def test_upgrade_keeps_single_copy(self):
+        """Pengaturan sebelum 0.10: satu tempat, catatan langsung di folder offsite."""
+        s = self.store()
+        self.prepare()
+        self.setup_offsite(s)
+        self.cli("offsite-sync")
+        conf = json.loads((self.state / "offsite.json").read_text())["s3"]
+        del conf["type"]
+        (self.state / "offsite.json").write_text(json.dumps(conf))
+        (self.state / "offsite/s3/toko.json").rename(self.state / "offsite/toko.json")
+        self.assertIn("toko -> s3: 0 file baru", self.cli("offsite-sync"))
 
     def test_unsafe_storage_is_rejected(self):
         self.cli("init", "--host", "127.0.0.1")

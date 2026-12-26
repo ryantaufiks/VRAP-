@@ -2,14 +2,14 @@
 
 Backup terenkripsi yang tidak bisa dihapus agent, diuji pulih otomatis, dengan laporan bukti.
 
-**Status 0.9.1: prototipe.** Klien Linux dengan PostgreSQL. Agent Windows dengan SQL Server
+**Status 0.10.0: prototipe.** Klien Linux dengan PostgreSQL. Agent Windows dengan SQL Server
 sudah diuji di satu mesin Windows Server 2022 (Server Core) dengan SQL Server 2022 Express. Jangan dipakai untuk data klien sungguhan.
 
 ## Pasang server (Ubuntu 24.04 atau Debian 13)
 
 Sudah diuji: server utama di Ubuntu 24.04, server kedua di Debian 13, dan klien di keduanya, lewat jaringan antar dua VM.
 
-    sudo apt install ./rap-server_0.9.1_amd64.deb
+    sudo apt install ./rap-server_0.10.0_amd64.deb
     sudo rap-server init --host backup.contoh.com
     sudo systemctl restart rap-server
     sudo rap-server add-client toko-a --tables customers,orders --out toko-a.enroll
@@ -18,7 +18,7 @@ Buka port TCP 8443 dari mesin klien. `toko-a.enroll` berisi kunci rahasia: kirim
 
 ## Pasang agent (di mesin klien)
 
-    sudo apt install ./rap-agent_0.9.1_amd64.deb
+    sudo apt install ./rap-agent_0.10.0_amd64.deb
 
 Buat pengguna database yang hanya bisa membaca (ganti `SANDI`):
 
@@ -60,7 +60,7 @@ Edisi `Developer` hanya boleh untuk pengembangan dan uji. Untuk layanan berbayar
 
 **Di Windows Server**, buka PowerShell sebagai Administrator dengan akun yang menjadi sysadmin SQL Server:
 
-    .\rap-agent-0.9.1.exe setup --enroll toko-b.enroll --files D:\Data --database Toko
+    .\rap-agent-0.10.0.exe setup --enroll toko-b.enroll --files D:\Data --database Toko
     & "C:\Program Files\RAP Agent\rap-agent.exe" backup
     del toko-b.enroll
 
@@ -97,7 +97,7 @@ tambahkan `--enroll toko-a.enroll`):
     sudo rap-agent restore ID --to /srv/pulih --database toko_pulih --owner PENGGUNA_APLIKASI
 
 Di Windows, dari PowerShell sebagai Administrator dengan akun sysadmin SQL Server (untuk mesin pengganti, jalankan
-`.\rap-agent-0.9.1.exe` dan tambahkan `--enroll toko-b.enroll`, serta `--instance SQLEXPRESS` bila perlu):
+`.\rap-agent-0.10.0.exe` dan tambahkan `--enroll toko-b.enroll`, serta `--instance SQLEXPRESS` bila perlu):
 
     & "C:\Program Files\RAP Agent\rap-agent.exe" restore ID --to D:\Pulih --database Toko_Pulih
 
@@ -124,8 +124,11 @@ Tanpa ini, siapa pun yang menguasai root di server RAP bisa menghapus semua back
 | **Disk, USB, atau NAS** | **Tidak**, hanya tahan disk rusak | Perlindungan dasar atau tambahan |
 
 Setelah memilih, jalankan `sudo systemctl start rap-offsite`, lalu `sudo rap-server recovery-kit --out rap-kit.json`.
-Salinan berjalan otomatis tiap 30 menit. Hanya satu tempat aktif pada satu waktu; menggantinya berarti menyalin semua
-dari awal, dan salinan di tempat lama tidak dihapus.
+Salinan berjalan otomatis tiap 30 menit.
+
+**Lokal dan cloud sekaligus:** jalankan `offsite-setup` sekali untuk tiap jenis, paling banyak satu tempat per jenis. Disk
+lokal mempercepat pemulihan, cloud atau server kedua melindungi bila kantornya hilang atau servernya dibajak. Masalah di
+satu tempat tidak menghentikan yang lain. Untuk berhenti: `sudo rap-server offsite-remove folder` (atau `s3`, `server`).
 
 **Simpan `rap-kit.json` di luar server.** Tanpa kit, salinan kedua tidak bisa dibuka. Buat ulang tiap ada klien baru.
 
@@ -144,7 +147,7 @@ Pindahkan `salinan.enroll` ke **server utama** lewat jalur aman, lalu di sana:
 
 - **Gunakan sandi admin dan kunci SSH yang berbeda** di kedua server. Peretas yang bisa masuk ke keduanya bisa menghapus semuanya.
 - Peretas di server utama masih bisa memenuhi disk server kedua. Batasi dengan `init --max-size-gb`.
-- Belum ada penghapusan otomatis salinan lama di server kedua.
+- Belum ada penghapusan otomatis salinan lama di server kedua, dan batas per klien tidak berlaku untuk akun salinan.
 
 ### Disk, USB, atau NAS
 
@@ -180,11 +183,33 @@ tidak bisa dihapus. Penyimpanan yang gagal ujian ini ditolak.
 
 Pasang `rap-server` di mesin baru, arahkan nama domain lama ke sana, lalu:
 
-    sudo rap-server offsite-restore --kit rap-kit.json
+    sudo rap-server offsite-restore --kit rap-kit.json      # tambah --from folder untuk memakai disk lokal
     sudo systemctl restart rap-server
     sudo systemctl start rap-verify
 
 Agent tersambung kembali tanpa didaftarkan ulang. Bila server lama dibobol, ganti kunci penyimpanan kedua dan daftarkan ulang klien.
+
+## Batas penyimpanan dan lama simpan
+
+Tiap klien punya batas 20 GB, diubah dengan `add-client --max-gb` atau `limit`. Klien yang melewatinya ditolak (paling
+lambat satu menit kemudian) dan Anda diberi tahu, sehingga satu mesin yang dibajak tidak bisa menghentikan backup klien lain.
+Selama ditolak, klien itu juga tidak bisa memulihkan; naikkan dulu batasnya.
+
+    sudo rap-server limit toko-a                              # lihat
+    sudo rap-server limit toko-a --max-gb 50 --keep 2,30,365  # ubah
+    sudo rap-server prune --dry-run                           # apa yang akan dibuang
+
+Tiap hari sekitar 04.40 backup lama dibuang: semua disimpan 2 hari, lalu satu per hari sampai 30 hari, lalu satu per bulan
+sampai 365 hari. Yang mewakili satu hari atau bulan selalu yang LULUS. **Bila backup terbaru tidak LULUS, tidak ada yang
+dibuang.** Penghapusan hanya bisa dilakukan server; agent tetap tidak bisa. Salinan di disk ikut dirapikan, sedangkan salinan di
+S3 dan server kedua tidak: di S3, pasang aturan lifecycle yang menghapus objek setelah masa kuncinya habis.
+
+## Server kecil (laptop atau mini PC)
+
+- Setelah listrik padam jamnya sering salah. Layanan menunggu jam tersinkron sebelum menerima backup.
+- Uji pulih dan pembuangan berjalan dengan prioritas terendah. Untuk membatasinya lagi, misalnya ke satu inti:
+  `sudo systemctl set-property rap-verify.service CPUQuota=100% MemoryMax=2G`
+- Pakai `--every-hours 6` dan jangan pasang lab SQL Server bila RAM di bawah 8 GB.
 
 ## Dashboard web
 
@@ -268,7 +293,6 @@ Pemeriksaan bisnis (kueri SQL dan hasil yang diharapkan) ditambahkan di bagian `
 - Baru dashboard dan laporan bukti yang berbahasa Inggris. Perintah, notifikasi, dan panduan ini masih berbahasa Indonesia.
 - Root di server bisa membaca kunci dan isi backup klien. Salinan kedua mencegah penghapusan, bukan pencurian.
 - Salinan kedua diuji dengan S3 tiruan dan pustaka resmi AWS, belum dengan penyedia S3 sungguhan.
-- Belum ada retensi: penyimpanan terus bertambah. Batasi dengan `init --max-size-gb`.
 - Notifikasi diuji dengan server email dan Telegram tiruan, belum dengan penyedia sungguhan.
 - Lab memakai sandbox yang berbagi kernel dengan host, bukan VM.
 
