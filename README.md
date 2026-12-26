@@ -6,14 +6,14 @@ English | [Bahasa Indonesia](README.id.md)
 
 Encrypted backups that the agent cannot delete, recovery-tested automatically, with an evidence report.
 
-**Status 0.11.1: prototype.** Linux clients with PostgreSQL. The Windows agent for SQL Server was tested on one
+**Status 0.12.0: prototype.** Linux clients with PostgreSQL. The Windows agent for SQL Server was tested on one
 Windows Server 2022 (Server Core) machine with SQL Server 2022 Express, in an earlier version. Do not use it for real client data yet.
 
 ## Install the server (Ubuntu 24.04 or Debian 13)
 
 Tested so far: main server on Ubuntu 24.04, second server on Debian 13, and clients on both, over a network between two VMs.
 
-    sudo apt install ./vrap-server_0.11.1_amd64.deb
+    sudo apt install ./vrap-server_0.12.0_amd64.deb
     sudo vrap-server init --host backup.example.com
     sudo systemctl restart vrap-server
     sudo vrap-server add-client shop-a --tables customers,orders --out shop-a.enroll
@@ -22,7 +22,7 @@ Open TCP port 8443 to the client machines. `shop-a.enroll` contains secret keys:
 
 ## Install the agent (on the client machine)
 
-    sudo apt install ./vrap-agent_0.11.1_amd64.deb
+    sudo apt install ./vrap-agent_0.12.0_amd64.deb
 
 Create a read-only database user (replace `PASSWORD`):
 
@@ -64,7 +64,7 @@ The `Developer` edition is only for development and testing. For a paid service,
 
 **On Windows Server**, open PowerShell as Administrator with an account that is a SQL Server sysadmin:
 
-    .\vrap-agent-0.11.1.exe setup --enroll shop-b.enroll --files D:\Data --database Shop
+    .\vrap-agent-0.12.0.exe setup --enroll shop-b.enroll --files D:\Data --database Shop
     & "C:\Program Files\VRAP Agent\vrap-agent.exe" backup
     del shop-b.enroll
 
@@ -101,7 +101,7 @@ then add `--enroll shop-a.enroll`):
     sudo vrap-agent restore ID --to /srv/restored --database shop_restored --owner APPLICATION_USER
 
 On Windows, from PowerShell as Administrator with a SQL Server sysadmin account (for a replacement machine, run
-`.\vrap-agent-0.11.1.exe` and add `--enroll shop-b.enroll`, plus `--instance SQLEXPRESS` if needed):
+`.\vrap-agent-0.12.0.exe` and add `--enroll shop-b.enroll`, plus `--instance SQLEXPRESS` if needed):
 
     & "C:\Program Files\VRAP Agent\vrap-agent.exe" restore ID --to D:\Restored --database Shop_Restored
 
@@ -238,6 +238,16 @@ For access through a domain, set up an HTTPS reverse proxy (such as Caddy or ngi
 - Creating a new password signs out every session. The password is not part of the recovery kit.
 
 Demo with sample data, without installing anything: `./demo.sh`, or `vrap-server dashboard --demo`.
+
+## Evidence report for clients
+
+    sudo vrap-server branding --name "Your Company" --contact "support@example.com" --timezone Asia/Singapore
+    sudo vrap-server branding --client shop-a --client-name "Shop A Pte Ltd"
+    sudo vrap-server report shop-a --out report.html
+
+The report opens with one sentence the client can understand (the time their data can be restored to), followed by the proof and the
+test history. It is a single file without scripts. To make a PDF, open it in a browser and print to PDF. Without `--timezone`,
+times are in UTC. These settings are not part of the recovery kit.
 
 ## Email and Telegram alerts
 

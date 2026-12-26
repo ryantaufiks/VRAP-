@@ -1,6 +1,7 @@
 """Perintah vrap-server."""
 import argparse, base64, fcntl, hashlib, ipaddress, json, os, pwd, re, secrets, shutil, signal, subprocess, sys, time
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import dashboard, notify, offsite, retention, stores
 from .i18n import LANGS, lang, message, state as word
@@ -241,7 +242,7 @@ def cmd_verify(a):
                 for p in rep["problems"] + rep["signals"]:
                     print("  -", message(p))
             if snaps:
-                write_private(STATE / "reports" / f"{name}.html", render(load_reports(name)[::-1]))
+                write_private(STATE / "reports" / f"{name}.html", render(load_reports(name), load("branding.json", {}), name))
             state = health(name)[0]
             if state not in ("LULUS", "BELUM ADA BACKUP"):
                 print(f"WARNING: {name} is {word(state)}")
@@ -308,7 +309,7 @@ def summary(sizes=None):
     off, out = offsite_confs(), []
     fields = ("id", "client", "backup_time", "tested_at", "verdict", "rto_seconds", "rto_target", "problems", "signals")
     brief = lambda r: {k: r[k] for k in fields} | {
-        "checks": [{k: c[k] for k in ("name", "expect", "got", "ok")} for c in r["checks"]]}
+        "files": r.get("files"), "checks": [{k: c[k] for k in ("name", "expect", "got", "ok")} for c in r["checks"]]}
     metrics, days, now = load("metrics.json", {}), {}, time.time()
     sizes = sizes or metrics.get("sizes", {})
     for name in clients():
@@ -325,7 +326,7 @@ def summary(sizes=None):
     disk = shutil.disk_usage(STATE)
     return {"generated": time.time(), "disk": {"free": disk.free, "total": disk.total}, "offsite": bool(off), "kit_ok": kit_ok(),
             "notify": notify.health(load("notify.json"), load("notify-state.json", {}), time.time()), "clients": out,
-            "days": days, "history": metrics.get("disk", [])}
+            "days": days, "history": metrics.get("disk", []), "brand": load("branding.json", {})}
 
 
 def record_metrics(sizes):
@@ -690,9 +691,34 @@ def cmd_report(a):
     if a.client not in clients() or not src.exists():
         die("no report yet; run verify first")
     lang.set(a.lang)
-    a.out_file.write(render(load_reports(a.client)[::-1]))
+    a.out_file.write(render(load_reports(a.client), load("branding.json", {}), a.client))
     a.out_file.close()
     print(f"Report saved: {a.out}")
+
+
+def cmd_branding(a):
+    """Nama MSP, kontak, zona waktu, dan nama resmi klien untuk laporan. Bukan rahasia, jadi tidak masuk recovery kit."""
+    config()
+    b = load("branding.json", {"timezone": "UTC", "clients": {}})
+    for v in (a.name, a.contact, a.client_name):
+        if v is not None and (len(v) > 100 or not v.isprintable()):
+            die("use at most 100 characters on one line")
+    if (a.client is None) != (a.client_name is None):
+        die("--client and --client-name must be used together")
+    if a.client is not None and a.client not in clients():
+        die(f"unknown client: {a.client}")
+    if a.timezone:
+        try:
+            ZoneInfo(a.timezone)
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            die(f"unknown timezone: {a.timezone}; example: Asia/Singapore")
+    b |= {k: v for k, v in (("name", a.name), ("contact", a.contact), ("timezone", a.timezone)) if v is not None}
+    if a.client:
+        b["clients"][a.client] = a.client_name
+    write_json(STATE / "branding.json", b)
+    print(f"Name:     {b.get('name') or '-'}\nContact:  {b.get('contact') or '-'}\nTimezone: {b['timezone']}")
+    for k, v in sorted(b["clients"].items()):
+        print(f"Client:   {k} = {v}")
 
 
 def cmd_doctor(a):
@@ -755,6 +781,13 @@ def main():
     c.add_argument("client", nargs="?")
     c.add_argument("--retest", action="store_true", help="test the latest backup again")
     s.add_parser("status", help="summary of all clients")
+    c = s.add_parser("branding", help="your company name, contact and timezone for reports")
+    c.add_argument("--name", help="your company name, shown at the top of reports")
+    c.add_argument("--contact", help="for example an email address or phone number")
+    c.add_argument("--timezone", help="for example Asia/Singapore (default: UTC)")
+    c.add_argument("--client", help="client to give an official name")
+    c.add_argument("--client-name", help="the client's official name in reports")
+    c.set_defaults(f=cmd_branding)
     c = s.add_parser("report", help="export an HTML report")
     c.add_argument("client")
     c.add_argument("--out", required=True)

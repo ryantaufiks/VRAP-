@@ -170,4 +170,4 @@ def verify(root, policy, baseline=None, transfer_seconds=0.0):
     return {"client": manifest.get("client"), "backup_time": manifest.get("created"),
             "tested_at": time.time(), "verdict": "GAGAL" if problems else "CURIGA" if signals else "LULUS",
             "rto_seconds": rto, "rto_target": policy["rto_seconds"], "steps": result["steps"],
-            "checks": result["checks"], "problems": problems, "signals": signals, "inventory": inv}
+            "checks": result["checks"], "problems": problems, "signals": signals, "files": len(inv), "inventory": inv}

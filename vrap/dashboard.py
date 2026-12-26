@@ -464,7 +464,7 @@ def demo_data():
             t = START - (age + 24 * (len(verdicts) - 1 - i)) * 3600
             bad = v == "GAGAL"
             rs.append({"id": hashlib.sha256(f"{name}{i}".encode()).hexdigest()[:8], "client": name, "backup_time": t, "tested_at": t + 1800,
-                       "verdict": v, "rto_seconds": round(base * (1 + .012 * i + .07 * (i * 7 % 5)), 1), "rto_target": rto,
+                       "files": 1840 + 6 * i, "verdict": v, "rto_seconds": round(base * (1 + .012 * i + .07 * (i * 7 % 5)), 1), "rto_target": rto,
                        "checks": [{"name": "jumlah baris orders", "expect": 41200 + 310 * i, "got": 41200 + 310 * i - 95 * bad, "ok": not bad},
                                   {"name": "jumlah baris customers", "expect": 8100 + 12 * i, "got": 8100 + 12 * i, "ok": True}],
                        "problems": [f"pemeriksaan gagal: jumlah baris orders (harap {41200 + 310 * i}, dapat {41200 + 310 * i - 95})"] if bad else [],
@@ -479,7 +479,8 @@ def demo_data():
           client("demo-factory", [L] * 28, 540, age=8.4, gb=166.5)]
     used = [(now - DAY * i, 7e11 - 5.6e9 * i + 4e9 * math.sin(i)) for i in range(29, -1, -1)]
     return {"generated": now, "disk": {"free": 1.3e12, "total": 2e12}, "offsite": True, "kit_ok": True, "notify": "OK", "clients": cl,
-            "history": used, "days": day_counts([r for c in cl for r in c["reports"]], now)}
+            "history": used, "brand": {"name": "Example IT Services", "contact": "support@example.com", "timezone": "Asia/Singapore", "clients": {"demo-clinic": "Demo Clinic"}},
+            "days": day_counts([r for c in cl for r in c["reports"]], now)}
 
 
 def digest(password):
@@ -569,7 +570,7 @@ class Handler(BaseHTTPRequestHandler):
             rs = c["reports"][::-1]
             if c["clean"] and c["clean"]["id"] not in [r["id"] for r in rs]:
                 rs.append(c["clean"])  # titik bersih yang lebih tua dari riwayat yang ditampilkan
-            html = render(rs)
+            html = render(rs, d.get("brand"), c["name"])
             if srv.demo:
                 html = html.replace("<h1>", "<h1>" + _("DATA CONTOH. "), 1)
             return self.send(200, html, style="'unsafe-inline'", script="'none'",
