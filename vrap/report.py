@@ -12,7 +12,7 @@ DAY, ROWS = 86400, 20
 MONTHS = {"en": "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), "id": "Jan Feb Mar Apr Mei Jun Jul Agu Sep Okt Nov Des".split()}
 ZONES = {"Asia/Singapore": "SGT", "Asia/Kuala_Lumpur": "MYT"}  # sistem hanya mengenal keduanya sebagai "+08"
 MARK = {"LULUS": "✓", "CURIGA": "!", "GAGAL": "✕"}
-COUNT = "jumlah baris "
+COUNT, SAME = "jumlah baris ", "file sama dengan catatan"
 CSS = """:root{color-scheme:light}*{box-sizing:border-box}
 body{margin:0 auto;max-width:820px;padding:2.5rem 1.5rem;background:#fff;color:#16181d;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
 .top{display:flex;flex-wrap:wrap;gap:.3rem 2rem;justify-content:space-between;align-items:baseline;padding-bottom:.9rem;border-bottom:2px solid #16181d}
@@ -73,6 +73,8 @@ def render(reports, brand=None, client=None, now=None):
     lead = {"LULUS": _("Backup terbaru yang diuji berhasil dipulihkan penuh, dan tidak ada tanda ransomware yang ditemukan."),
             "CURIGA": _("Ada tanda ransomware di backup terbaru yang diuji. Jangan pakai backup itu."),
             "GAGAL": _("Backup terbaru yang diuji tidak bisa dipulihkan dengan benar.")}[last["verdict"]]
+    if last.get("accepted"):
+        lead = _("Backup terbaru yang diuji berhasil dipulihkan penuh.")
     if clean and clean is not last:
         lead += " " + _("Titik pulih di bawah ini lebih lama, dan sudah lulus uji.")
     parts = [f"<!DOCTYPE html><html lang={lang.get()}><meta charset=utf-8><meta name=viewport content='width=device-width'>"
@@ -81,6 +83,8 @@ def render(reports, brand=None, client=None, now=None):
              f"<div class='sum {e(last['verdict'])}'><span class=small>{_('Backup terbaru yang diuji:')}</span> {verdict(last)}<h1>"
              + (_("Data {client} bisa dipulihkan ke {time}", client=title, time=f"<span class=nb>{at(clean['backup_time'])}</span>") if clean
                 else _("Belum ada backup {client} yang terbukti bisa dipulihkan", client=title)) + f"</h1><p>{lead}</p>"]
+    if last.get("accepted"):
+        parts.append(f"<p><b>{_('Perubahan besar di backup ini diperiksa dan disetujui {who} pada {time}: {why}', who=e(last['accepted']['who']), time=at(last['accepted']['t']), why=e(last['accepted']['reason']))}</b></p>")
     if last["problems"] or last["signals"]:
         parts.append(f"<p><b>{_('Yang ditemukan di backup {time}:', time=at(last['backup_time']))}</b></p>{found(last)}")
     old = int((now - last["backup_time"]) // DAY)
@@ -96,23 +100,27 @@ def render(reports, brand=None, client=None, now=None):
     parts.append("</dl>")
 
     if clean:
+        inside = [c for c in clean["checks"] if c["name"] != SAME]
         rows = [c for c in clean["checks"] if str(c["name"]).startswith(COUNT)]
         total = sum(int(c["got"]) for c in rows if str(c["got"]).isdecimal())
         proof = [(_("File"), _("{n} file dipulihkan, semuanya sama persis dengan catatan saat backup dibuat", n=figure(clean["files"])) if clean.get("files") is not None
                   else _("Semua file sama persis dengan catatan saat backup dibuat"))]
-        if clean["checks"]:
+        if clean.get("skipped"):
+            proof[0] = (proof[0][0], proof[0][1] + ". " + _("{n} file tidak bisa dibaca di mesin klien, jadi tidak ikut di-backup", n=figure(len(clean["skipped"]))))
+        if inside:
             proof.append((_("Database"), _("Dipulihkan dan dinyalakan di ruang uji terisolasi; {n} baris di {tables} tabel wajib cocok", n=figure(total), tables=len(rows)) if rows
                           else _("Dipulihkan dan dinyalakan di ruang uji terisolasi")))
-        proof += [(_("Tanda ransomware"), _("Tidak ada yang ditemukan: file umpan utuh, tidak ada enkripsi atau perubahan massal")),
+        proof += [(_("Tanda ransomware"), _("Ada perubahan besar, sudah diperiksa dan disetujui {who}", who=e(clean["accepted"]["who"])) if clean.get("accepted") else
+                   _("Tidak ada yang ditemukan: file umpan utuh, tidak ada enkripsi atau perubahan massal")),
                   (_("Waktu pulih"), _("{n}, di bawah target {target}", n=span(clean["rto_seconds"]), target=span(clean["rto_target"])))]
         parts.append(f"<h2>{_('Yang sudah dibuktikan')}</h2><p class='mut small'><b>{_('Titik pulih yang disarankan:')}</b> {e(clean['id'])}, "
                      + _("backup {backup}, diuji {tested}", backup=at(clean["backup_time"]), tested=at(clean["tested_at"])) + "</p>")
         parts.append(table((_("Bagian"), _("Bukti"), _("Hasil")), [(a, b, "<b class=ok>✓</b>") for a, b in proof]))
-        if clean["checks"]:
+        if inside:
             show = lambda v: figure(int(v)) if str(v).isdecimal() else e(message(v))
             parts.append(f"<h2>{_('Isi database setelah dipulihkan')}</h2>" + table(
                 (_("Tabel atau pemeriksaan"), _("Seharusnya"), _("Setelah dipulihkan")),
-                [(e(str(c["name"]).removeprefix(COUNT)), show(c["expect"]), show(c["got"])) for c in clean["checks"]]))
+                [(e(str(c["name"]).removeprefix(COUNT)), show(c["expect"]), show(c["got"])) for c in inside]))
 
     # Yang bermasalah selalu ditampilkan; yang lulus cukup yang terbaru, supaya backup per jam tidak menjadi puluhan halaman.
     listed = [r for i, r in enumerate(reports) if i < ROWS or r["verdict"] != "LULUS"][:3 * ROWS]

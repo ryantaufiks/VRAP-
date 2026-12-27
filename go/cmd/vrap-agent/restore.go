@@ -102,7 +102,13 @@ func restore(args []string) error {
 	}
 	fmt.Printf("Files   : %d files in %s, all matching the backup record\n", files, filepath.Join(target, "files"))
 	bak := filepath.Join(target, "db.bak")
-	if db == nil {
+	_, noBak := os.Stat(bak)
+	if noBak != nil && db != nil {
+		return fmt.Errorf("this backup has no database; the files are in %s", target)
+	}
+	if noBak != nil {
+		// hanya folder
+	} else if db == nil {
 		fmt.Printf("Database: not restored (add --database NEW_NAME); the backup is at %s\n", bak)
 	} else {
 		fmt.Println("Restoring database", *database, "...")
@@ -129,6 +135,15 @@ func restoreConfig(enroll, instance, login string) (c config, err error) {
 		return c, err
 	}
 	c = e.config
+	if e.Engine == "files" {
+		if instance != "" || login != "" {
+			return c, errors.New("this client has folders only; --instance and --sql-login do not apply")
+		}
+		if err := installFiles(""); err != nil {
+			return c, fmt.Errorf("installing the agent: %w", err)
+		}
+		return c, os.WriteFile(filepath.Join(dataDir(), "server.crt"), []byte(e.CACert), 0o600)
+	}
 	c.Instance = instance
 	if err := readLogin(&c, login); err != nil {
 		return c, err
@@ -171,7 +186,7 @@ func listBackups(c config) error {
 		fmt.Println("(no backups yet)")
 	}
 	fmt.Print("\nUse the clean recovery point ID from the dashboard or `vrap-server status`; it is not always the latest:\n" +
-		"vrap-agent restore ID --to D:\\Restored --database NEW_NAME\n")
+		"vrap-agent restore ID --to D:\\Restored\nWith SQL Server, add --database NEW_NAME.\n")
 	return nil
 }
 

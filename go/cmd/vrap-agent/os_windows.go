@@ -59,11 +59,15 @@ func systemTool(name string) string {
 
 // secureDirs: data (kunci) hanya untuk SYSTEM dan Administrators; staging juga bisa ditulis layanan SQL Server.
 func secureDirs(sqlService string) error {
-	sid, _, _, err := windows.LookupSID("", `NT SERVICE\`+sqlService)
-	if err != nil {
-		return fmt.Errorf("SQL Server service %s not found: %w", sqlService, err)
+	staging := adminOnly
+	if sqlService != "" {
+		sid, _, _, err := windows.LookupSID("", `NT SERVICE\`+sqlService)
+		if err != nil {
+			return fmt.Errorf("SQL Server service %s not found: %w", sqlService, err)
+		}
+		staging += "(A;OICI;0x1301bf;;;" + sid.String() + ")"
 	}
-	for dir, sddl := range map[string]string{dataDir(): adminOnly, stagingDir(): adminOnly + "(A;OICI;0x1301bf;;;" + sid.String() + ")"} {
+	for dir, sddl := range map[string]string{dataDir(): adminOnly, stagingDir(): staging} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
@@ -234,6 +238,16 @@ func schedule(every int) error {
 	}
 	defer os.Remove(path)
 	return schtasks("/Create", "/F", "/TN", taskName, "/XML", path)
+}
+
+func freeSpace(dir string) (int64, error) {
+	p, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return 0, err
+	}
+	var free uint64
+	err = windows.GetDiskFreeSpaceEx(p, &free, nil, nil)
+	return int64(free), err
 }
 
 func unschedule() error { return schtasks("/Delete", "/F", "/TN", taskName) }

@@ -6,23 +6,46 @@
 
 Backup terenkripsi yang tidak bisa dihapus agent, diuji pulih otomatis, dengan laporan bukti.
 
-**Status 0.12.1: prototipe.** Klien Linux dengan PostgreSQL. Agent Windows dengan SQL Server
-sudah diuji di satu mesin Windows Server 2022 (Server Core) dengan SQL Server 2022 Express. Jangan dipakai untuk data klien sungguhan.
+**Status 0.16.0: prototipe.** Klien Linux dan Windows: folder, dengan atau tanpa database (PostgreSQL di Linux, SQL Server di Windows).
+Agent Windows pernah diuji di satu mesin Windows Server 2022 (Server Core) dengan SQL Server 2022 Express, pada versi sebelumnya. Backup folder
+di Windows 11 belum dicoba di mesin sungguhan. Jangan dipakai untuk data klien sungguhan.
 
 ## Pasang server (Ubuntu 24.04 atau Debian 13)
 
 Sudah diuji: server utama di Ubuntu 24.04, server kedua di Debian 13, dan klien di keduanya, lewat jaringan antar dua VM.
 
-    sudo apt install ./vrap-server_0.12.1_amd64.deb
+    sudo apt install ./vrap-server_0.16.0_amd64.deb
     sudo vrap-server init --host backup.contoh.com
     sudo systemctl restart vrap-server
     sudo vrap-server add-client toko-a --tables customers,orders --out toko-a.enroll
 
 Buka port TCP 8443 dari mesin klien. `toko-a.enroll` berisi kunci rahasia: kirim lewat jalur aman.
 
-## Pasang agent (di mesin klien)
+## Klien dengan folder saja (Linux atau Windows)
 
-    sudo apt install ./vrap-agent_0.12.1_amd64.deb
+Tambahkan klien di dashboard, atau di server dengan `sudo vrap-server add-client laptop --out laptop.enroll`. Untuk laptop yang sering
+dimatikan, tambahkan `--max-age-hours 72`, supaya tidak dilaporkan terlambat tiap malam. Lalu di klien:
+
+    sudo vrap-agent setup --enroll laptop.enroll --files /home/saya/Documents --files /srv/data    # Linux
+    .\vrap-agent-0.16.0.exe setup --enroll laptop.enroll --files "C:\Users\saya\Documents"        # Windows, PowerShell sebagai Administrator
+
+- Ulangi `--files` untuk tiap folder. Ubah kemudian dengan `vrap-agent folders --add FOLDER`, `--remove`, `--exclude NAMA`, `--include NAMA`.
+  Cakupan backup hanya bisa diubah di klien, tidak pernah dari server.
+- Cache dan sampah tidak ikut: `.cache`, `node_modules`, `__pycache__`, recycle bin, dan sejenisnya. `setup` menampilkan daftarnya.
+  Pakai `--no-default-excludes` untuk mencadangkan semuanya.
+- File yang tidak terbaca tidak ikut di-backup, dihitung, dan ditampilkan di halaman klien serta laporan. Pada OneDrive, file yang hanya ada
+  di cloud termasuk di antaranya.
+- Agent butuh ruang kosong sebesar foldernya, karena membuat salinan sementara dulu. Server VRAP butuh ruang yang sama untuk ujinya.
+- Uji pulih mengembalikan semua file dan mencocokkannya dengan catatan yang dibuat di klien. Tidak ada database yang dinyalakan, jadi ini
+  tidak membuktikan bahwa sebuah program bisa memakai file itu.
+- Folder pribadi wajar berisi beberapa file terenkripsi, jadi pendeteksi ransomware mencari perubahannya: 3 file atau lebih yang berubah menjadi
+  data acak, 10 file acak baru atau lebih, file umpan yang tersentuh, atau lebih dari separuh file berubah (paling sedikit 10).
+- **Baru merapikan banyak file?** Backup itu akan ditandai mencurigakan. Periksa isinya, lalu pilih "Perubahan ini memang disengaja?" di halaman
+  klien, atau jalankan `sudo vrap-server accept-backup KLIEN ID --reason "..."`. Alasannya ikut tampil di laporan.
+
+## Pasang agent untuk PostgreSQL (di mesin klien)
+
+    sudo apt install ./vrap-agent_0.16.0_amd64.deb
 
 Buat pengguna database yang hanya bisa membaca (ganti `SANDI`):
 
@@ -64,7 +87,7 @@ Edisi `Developer` hanya boleh untuk pengembangan dan uji. Untuk layanan berbayar
 
 **Di Windows Server**, buka PowerShell sebagai Administrator dengan akun yang menjadi sysadmin SQL Server:
 
-    .\vrap-agent-0.12.1.exe setup --enroll toko-b.enroll --files D:\Data --database Toko
+    .\vrap-agent-0.16.0.exe setup --enroll toko-b.enroll --files D:\Data --database Toko
     & "C:\Program Files\VRAP Agent\vrap-agent.exe" backup
     del toko-b.enroll
 
@@ -104,7 +127,7 @@ tambahkan `--enroll toko-a.enroll`):
     sudo vrap-agent restore ID --to /srv/pulih --database toko_pulih --owner PENGGUNA_APLIKASI
 
 Di Windows, dari PowerShell sebagai Administrator dengan akun sysadmin SQL Server (untuk mesin pengganti, jalankan
-`.\vrap-agent-0.12.1.exe` dan tambahkan `--enroll toko-b.enroll`, serta `--instance SQLEXPRESS` bila perlu):
+`.\vrap-agent-0.16.0.exe` dan tambahkan `--enroll toko-b.enroll`, serta `--instance SQLEXPRESS` bila perlu):
 
     & "C:\Program Files\VRAP Agent\vrap-agent.exe" restore ID --to D:\Pulih --database Toko_Pulih
 
@@ -113,6 +136,7 @@ Tiap file dicocokkan dengan catatan backup, dan jumlah baris tabel wajib dihitun
 **5. Periksa hasilnya, lalu arahkan aplikasi** ke database baru dan salin isi folder `files` ke tempat aplikasi.
 
 **6. Mesin pengganti saja:** jalankan `vrap-agent setup` dengan pendaftaran yang sama agar backup berjalan lagi, lalu buat ulang recovery kit.
+Taruh datanya di folder dengan nama yang sama seperti dulu. Dengan nama lain, backup berikutnya tampak seperti perubahan massal dan perlu disetujui sekali.
 
 - Folder hasil hanya bisa dibuka administrator. Di Windows, **salin** isinya, jangan dipindah, supaya izinnya mengikuti folder tujuan.
 - Linux: pemilik dan izin file ikut kembali untuk backup yang dibuat agent 0.8.0 ke atas. Windows: izin file tidak ikut.

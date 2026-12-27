@@ -113,6 +113,8 @@ def change_text(p):
     """Satu kalimat untuk perubahan yang sedang ditunda; dipakai juga di dashboard."""
     if p["what"] == "notify_off":
         return _("notifikasi {channel} dimatikan", channel=CHANNELS[p["args"]["channel"]])
+    if p["what"] == "max_age":
+        return _("{name} baru dianggap terlambat setelah {n} jam tanpa backup", name=p["client"], n=p["args"]["hours"])
     return _("{name} menyimpan backup harian {a} hari dan bulanan {b} hari", name=p["client"], a=p["args"]["keep"][1], b=p["args"]["keep"][2])
 
 

@@ -1,4 +1,4 @@
-// vrap-agent untuk Windows: backup SQL Server dan file, terenkripsi, ke server VRAP.
+// vrap-agent untuk Windows: backup folder, dan SQL Server bila ada, terenkripsi, ke server VRAP.
 // Hanya membaca data klien. Tidak ada remote shell dan tidak ada perintah hapus backup.
 package main
 
@@ -26,9 +26,12 @@ type config struct {
 	Key      string   `json:"key"`
 	User     string   `json:"user"`
 	Password string   `json:"password"`
-	FilesDir string   `json:"files_dir"`
-	Database string   `json:"database"`
-	Instance string   `json:"instance"`
+	FilesDir string   `json:"files_dir,omitempty"` // sebelum 0.16: satu folder tanpa nama
+	Folders  []folder `json:"folders,omitempty"`
+	Exclude  []string `json:"exclude,omitempty"`
+	Decoy    decoy    `json:"decoy"`
+	Database string   `json:"database,omitempty"`
+	Instance string   `json:"instance,omitempty"`
 	SQLUser  string   `json:"sql_user,omitempty"`
 	SQLPass  string   `json:"sql_password,omitempty"`
 }
@@ -39,14 +42,16 @@ type enrollment struct {
 	Engine     string `json:"engine"`
 	CACert     string `json:"cacert"`
 	EveryHours int    `json:"every_hours"`
-	Canary     struct{ Name, Content string }
+	Canary     decoy  `json:"canary"`
 }
 
 type lastRun struct {
-	Time     float64 `json:"time"`
-	OK       bool    `json:"ok"`
-	Snapshot string  `json:"snapshot,omitempty"`
-	Error    string  `json:"error,omitempty"`
+	Time     float64  `json:"time"`
+	OK       bool     `json:"ok"`
+	Snapshot string   `json:"snapshot,omitempty"`
+	Error    string   `json:"error,omitempty"`
+	Skipped  int      `json:"skipped,omitempty"`
+	Missed   []string `json:"missed,omitempty"`
 }
 
 func main() {
@@ -66,6 +71,8 @@ func dispatch(args []string) error {
 		return setup(args[1:])
 	case "backup":
 		return backup()
+	case "folders":
+		return changeFolders(args[1:])
 	case "restore":
 		return restore(args[1:])
 	case "status":
@@ -77,9 +84,11 @@ func dispatch(args []string) error {
 		return nil
 	}
 	fmt.Printf("vrap-agent %s\n\n"+
-		"  vrap-agent setup --enroll FILE --files FOLDER --database NAME [--instance NAME]\n"+
+		"  vrap-agent setup --enroll FILE --files FOLDER [--files FOLDER ...]\n"+
+		"                         with SQL Server also: --database NAME [--instance NAME]\n"+
 		"  vrap-agent backup      run a backup now\n"+
-		"  vrap-agent restore     list backups; add ID --to NEW_FOLDER --database NEW_NAME to restore\n"+
+		"  vrap-agent folders     show or change what is backed up: --add, --remove, --exclude, --include\n"+
+		"  vrap-agent restore     list backups; add ID --to NEW_FOLDER to restore\n"+
 		"  vrap-agent status      result of the last backup\n"+
 		"  vrap-agent uninstall   remove the schedule and keys from this machine\n"+
 		"  vrap-agent licenses    component licenses\n", version)
@@ -106,7 +115,10 @@ func load() (c config, err error) {
 func setup(args []string) error {
 	f := flag.NewFlagSet("setup", flag.ContinueOnError)
 	enroll := f.String("enroll", "", "file from vrap-server add-client")
-	files := f.String("files", "", "folder to back up")
+	var files, exclude list
+	f.Var(&files, "files", "folder to back up; repeat for more folders")
+	f.Var(&exclude, "exclude", "leave out files or folders with this name, for example *.iso; repeat for more")
+	everything := f.Bool("no-default-excludes", false, "also back up caches and trash")
 	database := f.String("database", "", "SQL Server database")
 	instance := f.String("instance", "", "instance name, for example SQLEXPRESS (empty = default)")
 	login := f.String("sql-login", "", "two-line file (user, password) when not using Windows login")
@@ -114,14 +126,17 @@ func setup(args []string) error {
 	if err := f.Parse(args); err != nil {
 		return err
 	}
-	if *enroll == "" || *files == "" || *database == "" || f.NArg() > 0 {
-		return errors.New("--enroll, --files and --database are required")
+	if f.NArg() > 0 {
+		return fmt.Errorf("unknown argument: %s (use --files again for each folder, and quotes around names with spaces)", f.Arg(0))
+	}
+	if *enroll == "" || len(files) == 0 {
+		return errors.New("--enroll and --files are required")
 	}
 	if err := requireAdmin(); err != nil {
 		return err
 	}
 	if _, err := os.Stat(filepath.Join(dataDir(), "agent.json")); err == nil {
-		return errors.New("the agent is already set up")
+		return errors.New("the agent is already set up; change folders with: vrap-agent folders")
 	}
 	e, err := readEnrollment(*enroll)
 	if err != nil {
@@ -136,23 +151,30 @@ func setup(args []string) error {
 	if *every < 1 || *every > 24 {
 		return errors.New("--every-hours must be 1 to 24")
 	}
+	if e.Engine == "mssql" && *database == "" {
+		return errors.New("this client was registered with SQL Server; add --database")
+	}
+	if e.Engine != "mssql" && *database+*instance+*login != "" {
+		return errors.New("this client was registered for folders only; register it with SQL Server to back up a database")
+	}
 	c := e.config
-	if c.FilesDir, err = filepath.Abs(*files); err != nil {
+	c.Decoy = e.Canary
+	if c.Folders, err = chooseFolders(files, nil); err != nil {
 		return err
 	}
-	if st, err := os.Stat(c.FilesDir); err != nil || !st.IsDir() {
-		return fmt.Errorf("folder does not exist: %s", c.FilesDir)
+	if e.Engine != "mssql" && !*everything { // folder aplikasi yang punya database disalin utuh
+		c.Exclude = append(c.Exclude, defaultExclude...)
 	}
-	if inside(c.FilesDir, dataDir()) || inside(dataDir(), c.FilesDir) {
-		return errors.New("the folder to back up must not contain the agent folder")
-	}
-	c.Database, c.Instance = *database, *instance
-	if err := readLogin(&c, *login); err != nil {
-		return err
-	}
-	service, err := checkDatabase(c)
-	if err != nil {
-		return err
+	c.Exclude = append(c.Exclude, exclude...)
+	service := ""
+	if *database != "" {
+		c.Database, c.Instance = *database, *instance
+		if err := readLogin(&c, *login); err != nil {
+			return err
+		}
+		if service, err = checkDatabase(c); err != nil {
+			return err
+		}
 	}
 	if err := installFiles(service); err != nil {
 		return fmt.Errorf("installing the agent: %w", err)
@@ -163,8 +185,7 @@ func setup(args []string) error {
 	if _, err := restic(c, "", 90*time.Second, "cat", "config", "--no-lock"); err != nil {
 		return fmt.Errorf("cannot connect to the server: %w", err)
 	}
-	canary := filepath.Join(c.FilesDir, filepath.Base(e.Canary.Name))
-	if err := writeCanary(canary, e.Canary.Content); err != nil {
+	if err := placeDecoys(c, c.Folders); err != nil {
 		return err
 	}
 	if err := writeJSON(filepath.Join(dataDir(), "agent.json"), c); err != nil {
@@ -178,8 +199,9 @@ func setup(args []string) error {
 	if *every < 24 {
 		when = fmt.Sprintf("every %d hour(s)", *every)
 	}
-	fmt.Printf("Agent %s ready, installed in %s.\nDecoy file: %s (do not change or delete it).\n"+
-		"Automatic backups: %s. Try it now: vrap-agent backup\n", c.Client, programDir(), canary, when)
+	fmt.Printf("Agent %s ready, installed in %s.\n", c.Client, programDir())
+	showFolders(c)
+	fmt.Printf("Decoy file in each folder: %s (do not change or delete it).\nAutomatic backups: %s. Try it now: vrap-agent backup\n", filepath.Base(c.Decoy.Name), when)
 	return nil
 }
 
@@ -191,8 +213,8 @@ func readEnrollment(path string) (e enrollment, err error) {
 	if err := json.Unmarshal(raw, &e); err != nil {
 		return e, fmt.Errorf("damaged enrollment file: %w", err)
 	}
-	if e.Version != 1 || e.Engine != "mssql" {
-		return e, errors.New("this enrollment file is not for SQL Server; register with: vrap-server add-client NAME --engine mssql")
+	if e.Version != 1 || e.Engine != "mssql" && e.Engine != "files" {
+		return e, errors.New("this enrollment file is for PostgreSQL on Linux; for Windows add the client as folders only, or with SQL Server")
 	}
 	return e, nil
 }
@@ -256,7 +278,9 @@ func backup() error {
 	}
 	defer unlock()
 	r := lastRun{Time: float64(time.Now().Unix())}
-	r.Snapshot, err = runBackup(c)
+	var left []string
+	r.Snapshot, left, err = runBackup(c)
+	r.Skipped, r.Missed = len(left), left[:min(len(left), 20)]
 	if r.OK = err == nil; !r.OK {
 		r.Error = err.Error()
 		if len(r.Error) > 600 {
@@ -270,53 +294,76 @@ func backup() error {
 		return fmt.Errorf("backup failed: %w", err)
 	}
 	fmt.Println("Backup sent:", r.Snapshot[:8])
+	tellSkipped(r)
 	return nil
 }
 
-func runBackup(c config) (id string, err error) {
+func tellSkipped(r lastRun) {
+	if r.Skipped > 0 {
+		fmt.Printf("WARNING: %d files could not be read and are NOT in this backup, for example:\n  %s\n", r.Skipped, strings.Join(r.Missed[:min(len(r.Missed), 5)], "\n  "))
+	}
+}
+
+func runBackup(c config) (id string, left []string, err error) {
 	stage := stagingDir()
 	if err := clearDir(stage); err != nil { // sisa proses yang terputus
-		return "", err
+		return "", nil, err
 	}
 	defer func() { err = errors.Join(err, clearDir(stage)) }()
-	counts, err := dumpDatabase(c, filepath.Join(stage, "db.bak"))
-	if err != nil {
-		return "", fmt.Errorf("SQL Server: %w", err)
+	var need int64
+	for _, f := range c.sources() {
+		need += folderSize(f.Path, c.Exclude)
 	}
-	hashes := map[string]string{}
-	if hashes["db.bak"], err = hashFile(filepath.Join(stage, "db.bak")); err != nil {
-		return "", err
+	if free, ferr := freeSpace(stage); ferr == nil && float64(need)*1.05 > float64(free) {
+		return "", nil, fmt.Errorf("not enough free space for the temporary copy: %s needed, %s free in %s", gb(need), gb(free), stage)
 	}
-	source, release, err := snapshotDir(c.FilesDir)
-	if err != nil {
-		return "", fmt.Errorf("VSS snapshot: %w", err)
+	counts, hashes := map[string][2]int64{}, map[string]string{}
+	if c.Database != "" {
+		if counts, err = dumpDatabase(c, filepath.Join(stage, "db.bak")); err != nil {
+			return "", nil, fmt.Errorf("SQL Server: %w", err)
+		}
+		if hashes["db.bak"], err = hashFile(filepath.Join(stage, "db.bak")); err != nil {
+			return "", nil, err
+		}
 	}
-	err = copyTree(source, filepath.Join(stage, "files"), hashes)
-	if err = errors.Join(err, release()); err != nil {
-		return "", fmt.Errorf("copying files: %w", err)
+	for _, f := range c.sources() {
+		prefix := ""
+		if f.Name != "" {
+			prefix = f.Name + "/"
+		}
+		source, release, err := snapshotDir(f.Path)
+		if err != nil {
+			return "", nil, fmt.Errorf("VSS snapshot of %s: %w", f.Path, err)
+		}
+		// Bersama database, satu file yang tidak terbaca bisa merusak aplikasinya, jadi backup digagalkan.
+		missed, err := copyTree(source, filepath.Join(stage, "files", f.Name), prefix, c.Exclude, c.Database != "", hashes)
+		if err = errors.Join(err, release()); err != nil {
+			return "", nil, fmt.Errorf("copying %s: %w", f.Path, err)
+		}
+		left = append(left, missed...)
 	}
 	err = writeJSON(filepath.Join(stage, "manifest.json"), map[string]any{
-		"client": c.Client, "created": float64(time.Now().Unix()), "row_counts": counts, "sha256": hashes})
+		"client": c.Client, "created": float64(time.Now().Unix()), "row_counts": counts, "sha256": hashes, "skipped": append([]string{}, left[:min(len(left), 1000)]...)})
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	// Proses terputus atau penyerang bisa meninggalkan kunci yang memblokir semua backup berikutnya.
 	// Aman dihapus: tiap repo hanya punya satu penulis, dan server membaca tanpa kunci.
 	if _, err := restic(c, "", 0, "unlock", "--remove-all"); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	out, err := restic(c, stage, 0, "backup", "--json", "--host", c.Client, ".")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	var last struct {
 		ID string `json:"snapshot_id"`
 	}
 	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil || len(last.ID) < 8 {
-		return "", fmt.Errorf("unknown restic response: %.200s", lines[len(lines)-1])
+		return "", nil, fmt.Errorf("unknown restic response: %.200s", lines[len(lines)-1])
 	}
-	return last.ID, nil
+	return last.ID, left, nil
 }
 
 func clearDir(dir string) error {
@@ -353,45 +400,16 @@ func copyFile(src, dst string) error {
 	return errors.Join(err, out.Close())
 }
 
-// copyTree menyalin file biasa dan mencatat hash dari byte yang disalin. Tautan tidak diikuti.
-func copyTree(src, dst string, hashes map[string]string) error {
-	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(src, path)
-		if err != nil {
-			return err
-		}
-		to := filepath.Join(dst, rel)
-		if d.IsDir() {
-			return os.MkdirAll(to, 0o700)
-		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
-		in, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer in.Close()
-		out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err != nil {
-			return err
-		}
-		h := sha256.New()
-		_, err = io.Copy(io.MultiWriter(out, h), in)
-		hashes["files/"+filepath.ToSlash(rel)] = hex.EncodeToString(h.Sum(nil))
-		return errors.Join(err, out.Close())
-	})
-}
-
 func status() error {
 	c, err := load()
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Client  : %s\nServer  : %s\nDatabase: %s\nFolder  : %s\n", c.Client, c.Repo, c.Database, c.FilesDir)
+	fmt.Printf("Client: %s\nServer: %s\n", c.Client, c.Repo)
+	if c.Database != "" {
+		fmt.Println("Database:", c.Database)
+	}
+	showFolders(c)
 	raw, err := os.ReadFile(filepath.Join(dataDir(), "last.json"))
 	if errors.Is(err, fs.ErrNotExist) {
 		fmt.Println("Last backup: never")
@@ -409,6 +427,7 @@ func status() error {
 		return fmt.Errorf("last backup %s FAILED: %s", when, r.Error)
 	}
 	fmt.Printf("Last backup: %s OK %s\n", when, r.Snapshot[:8])
+	tellSkipped(r)
 	return nil
 }
 
@@ -422,6 +441,6 @@ func uninstall() error {
 	if err := os.RemoveAll(dataDir()); err != nil {
 		return err
 	}
-	fmt.Printf("The schedule and keys were removed. Backups on the server were kept.\nDelete the folder %s and the decoy file yourself.\n", programDir())
+	fmt.Printf("The schedule and keys were removed. Backups on the server were kept.\nDelete the folder %s and the decoy files yourself.\n", programDir())
 	return nil
 }

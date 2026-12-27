@@ -21,7 +21,7 @@ class Refused(Exception):
     """Pesan berupa kode pendek; halaman web yang menjadikannya kalimat."""
 
 
-from .settings import Pending, line  # noqa: E402  settings memakai Refused di atas
+from .settings import Pending, describe, line  # noqa: E402  settings memakai Refused di atas
 
 
 def can(user, what):
@@ -227,7 +227,7 @@ class Manager:
     NEEDS = {"data": "view", "client": "view", "audit": "audit", "users": "users", "user_add": "users", "user_edit": "users", "user_reset": "users",
              "user_remove": "users", "me": None, "extend": None, "logout": None, "password": None, "codes": None,
              "client_form": "settings", "client_add": "settings", "client_renew": "settings", "client_file": "settings", "client_get": "edit", "client_edit": "edit",
-             "change_cancel": "edit", "notify_get": "settings", "notify_save": "settings", "notify_off": "settings", "brand_save": "settings"}
+             "change_cancel": "edit", "accept": "edit", "notify_get": "settings", "notify_save": "settings", "notify_off": "settings", "brand_save": "settings"}
 
     def __init__(self, state, known, data, act=None):
         self.act, self.pendings, self.files = act, Pending(state), {}
@@ -515,14 +515,14 @@ class Manager:
         name, file = self.act.client_add(a)
         self.users.change(lambda users: [users[p].update(clients=sorted({*users[p]["clients"], name})) for p in people if p in users])
         self.audit.add(email, "client_add", name, info=", ".join(people))
-        return {"name": name, "ticket": self.keep_file(name, file, now)}
+        return {"name": name, "ticket": self.keep_file(name, file, now), "engine": file.get("engine")}
 
     def do_client_renew(self, a, now, email, u, s):
         self.confirm(a, now, email, u)
         name = self.mine(str(a.get("name", "")), now, email, u)
         file = self.act.client_renew(name)
         self.audit.add(email, "client_renew", name)
-        return {"name": name, "ticket": self.keep_file(name, file, now)}
+        return {"name": name, "ticket": self.keep_file(name, file, now), "engine": file.get("engine")}
 
     def keep_file(self, name, file, now):
         """File pendaftaran berisi kunci: hanya di memori, sekali unduh, 15 menit."""
@@ -545,7 +545,7 @@ class Manager:
     def do_client_edit(self, a, now, email, u, s):
         name = self.mine(str(a.get("name", "")), now, email, u)
         plan = self.act.client_plan(name, a)
-        if plan["shorter"]:
+        if plan["later"]:
             reason = line(a.get("reason"), 200, True, "need_code")
             self.strong(a, now, email, u)
         else:
@@ -553,15 +553,25 @@ class Manager:
         if plan["info"]:
             self.act.client_apply(name, plan)
             self.audit.add(email, "limit", name, info=plan["info"])
-        if plan["shorter"]:
-            self.pendings.add("keep", {"keep": plan["keep"]}, email, reason, now, name)
-            self.audit.add(email, "change_ask", name, info=f"keep {','.join(map(str, plan['keep']))}: {reason}")
+        for what, args in plan["later"]:
+            row = self.pendings.add(what, args, email, reason, now, name)
+            self.audit.add(email, "change_ask", name, info=f"{describe(row)}: {reason}")
         self.act.refresh()
-        return {"later": plan["shorter"]}
+        return {"later": bool(plan["later"])}
+
+    def do_accept(self, a, now, email, u, s):
+        """Perubahan besar yang memang disengaja. Bukan ditunda, tetapi butuh kode dua langkah dan alasan, dan tercatat di laporan."""
+        name = self.mine(str(a.get("name", "")), now, email, u)
+        reason = line(a.get("reason"), 200, True, "need_code")
+        self.strong(a, now, email, u)
+        id = self.act.accept(name, str(a.get("id", "")), email, reason)
+        self.audit.add(email, "accept_backup", name, info=f"backup {id}: {reason}")
+        self.act.refresh()
+        return {}
 
     def do_change_cancel(self, a, now, email, u, s):
         row = self.pendings.cancel(str(a.get("id", "")), assigned(u, now))
-        self.audit.add(email, "change_cancel", row["client"], info=row["args"].get("channel") or f"keep {','.join(map(str, row['args']['keep']))}")
+        self.audit.add(email, "change_cancel", row["client"], info=describe(row))
         self.act.refresh()
         return {}
 

@@ -32,6 +32,9 @@ func restic(c config, dir string, timeout time.Duration, args ...string) (string
 	cmd.Stdout, cmd.Stderr = &out, &errs
 	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(errs.String())
+		if strings.Contains(msg, "401") {
+			return "", errors.New("the server refused this agent. Either its storage limit is reached, or a new enrollment file was made. Ask your VRAP administrator")
+		}
 		if len(msg) > 500 {
 			msg = msg[len(msg)-500:]
 		}

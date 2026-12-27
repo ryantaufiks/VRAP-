@@ -18,7 +18,7 @@ class SettingsTest(test_notify.DeliveryTest):
     def setUp(self):
         super().setUp()
         (self.state / "tls.crt").write_text("sertifikat")
-        (self.state / "clients/toko.json").write_text(json.dumps({"key": "RAHASIA-KUNCI", "max_age_hours": 26, "max_gb": 20, "policy": {"rto_seconds": 3600}}))
+        (self.state / "clients/toko.json").write_text(json.dumps({"key": "RAHASIA-KUNCI", "max_age_hours": 26, "max_gb": 20, "every_hours": 24, "policy": {"rto_seconds": 3600}}))
         (self.state / "clients/lain.json").write_text((self.state / "clients/toko.json").read_text())
         for d in ("repos/lain/snapshots", "reports/lain"):
             (self.state / d).mkdir(parents=True)
@@ -80,7 +80,7 @@ class SettingsTest(test_notify.DeliveryTest):
     def test_only_the_right_people(self):
         (self.state / "notify.json").write_text(json.dumps({"telegram_token": "1:a", "telegram_chat": "1"}))
         before = {p: p.read_text() for p in self.state.rglob("*.json") if p.name not in ("signins.json",)}
-        ok_edit = {"official": "X", "rto": 3600, "max_gb": 5, "daily": 30, "monthly": 365}
+        ok_edit = {"official": "X", "rto": 3600, "max_gb": 5, "daily": 30, "monthly": 365, "max_age": 26}
         for role in ("engineer", "auditor", "client"):
             for path in ("/clients/new", "/notifications", "/client/lain/settings") + (() if role == "engineer" else ("/client/toko/settings",)):
                 self.assertEqual(self.req(path, role)[0], 404, (role, path))
@@ -155,7 +155,7 @@ class SettingsTest(test_notify.DeliveryTest):
     # ---------- masa simpan: lebih panjang langsung, lebih pendek menunggu
 
     def test_shorter_retention_waits_a_day(self):
-        form = {"official": "PT Toko", "rto": 900, "max_gb": 50, "daily": 60, "monthly": 400}
+        form = {"official": "PT Toko", "rto": 900, "max_gb": 50, "daily": 60, "monthly": 400, "max_age": 26}
         self.assertEqual(self.req("/client/toko/settings", "engineer", form)[0], 303)
         c = self.client("toko")
         self.assertEqual((c["keep"], c["max_gb"], c["policy"]["rto_seconds"], c["key"]), ([2, 60, 400], 50, 900, "RAHASIA-KUNCI"))
@@ -187,6 +187,18 @@ class SettingsTest(test_notify.DeliveryTest):
         self.assertEqual(self.req("/changes/cancel", "engineer", {"id": row["id"]})[0], 303)
         S.apply_pending(row["due"] + 1)
         self.assertEqual(self.client("toko")["keep"], [2, 60, 400])
+        # Alarm yang lebih lambat juga ditunda; yang lebih cepat langsung.
+        self.assertEqual(self.req("/client/toko/settings", "engineer", form | {"max_age": 72})[0], 400)
+        self.assertEqual(self.req("/client/toko/settings", "engineer", form | {"max_age": 72, "asked": "1", "reason": "laptop", "code": self.code("engineer")})[0], 303)
+        self.assertEqual(self.client("toko")["max_age_hours"], 26)
+        self.assertIn("toko only counts as overdue after 72 hours", self.req("/", "owner")[1])
+        self.req("/client/toko/settings", "engineer", form | {"max_age": 24})
+        self.assertEqual(self.client("toko")["max_age_hours"], 24)
+        S.apply_pending(self.now + settings.DELAY + 1)
+        self.assertEqual(self.client("toko")["max_age_hours"], 72)
+        for bad in ("5", "x", "721"):
+            self.assertIn("overdue limit must be", self.req("/client/toko/settings", "owner", form | {"max_age": bad})[1])
+        form["max_age"] = less["max_age"] = 72
         for bad in ({"daily": 1}, {"daily": "x"}, {"monthly": 6}):
             self.assertIn("Retention must be", self.req("/client/toko/settings", "owner", form | bad)[1])
         with mock.patch.object(S, "used", lambda n: 10 * 10**9):
@@ -197,7 +209,37 @@ class SettingsTest(test_notify.DeliveryTest):
         self.now += settings.DELAY + 1
         S.cmd_publish(None)
         self.assertEqual((self.client("toko")["keep"], settings.Pending(self.state).all()), ([2, 7, 30], []))
-        self.assertEqual([w for w in self.whats() if w.startswith("change")], ["change_ask", "change_cancel", "change_ask", "change_done"])
+        self.assertEqual([w for w in self.whats() if w.startswith("change")], ["change_ask", "change_cancel", "change_ask", "change_done", "change_ask", "change_done"])
+
+    def test_accept_large_change(self):
+        self.snapshot(1, "LULUS", 7200)
+        self.snapshot(2, "CURIGA")
+        S.cmd_publish(None)
+        for role, seen in (("owner", True), ("engineer", True), ("auditor", False), ("client", False)):
+            self.assertEqual("/client/toko/accept" in self.req("/client/toko", role)[1], seen)
+        form = {"id": "id2", "reason": "pindah folder"}
+        for role in ("auditor", "client"):
+            self.assertEqual(self.req("/client/toko/accept", role, form | {"code": self.code(role)})[0], 404)
+        self.assertEqual(self.req("/client/lain/accept", "engineer", form | {"code": self.code("engineer")})[0], 404)
+        for bad in ({}, {"code": "000000"}, {"reason": "", "code": "1"}):
+            self.assertEqual(self.req("/client/toko/accept", "engineer", form | bad)[0], 400)
+        self.assertIn("Only the latest backup", self.req("/client/toko/accept", "engineer", form | {"id": "id1", "code": self.code("engineer")})[1])
+        self.assertFalse((self.state / "accepted").exists())
+        s, _b, h = self.req("/client/toko/accept", "engineer", form | {"code": self.code("engineer")})
+        self.assertEqual((s, h["Location"]), (303, "/client/toko?accepted"))
+        got = json.loads((self.state / f"accepted/{2:064x}.json").read_text())
+        self.assertEqual((got["who"], got["reason"]), ("tek@x.id", "pindah folder"))
+        self.assertIn("accept_backup", self.whats())
+
+    def test_folder_client_from_the_page(self):
+        s, body, _ = self.req("/clients/new", "owner", {"name": "laptop", "engine": "files", "tables": "", "every": 6, "rto": 3600, "max_gb": 40, "max_age": 72})
+        self.assertEqual((s, self.client("laptop")["max_age_hours"], self.client("laptop")["policy"]["engine"]), (200, 72, "files"))
+        self.assertIn("sudo vrap-agent setup --enroll laptop.enroll --files", body)
+        self.assertIn(".\\vrap-agent.exe setup --enroll laptop.enroll --files &quot;C:\\Users", body)
+        self.assertNotIn("--dsn", body)
+        body = self.req("/clients/new", "owner", {"name": "basis", "engine": "postgres", "tables": "t", "every": 6, "rto": 3600})[1]
+        self.assertIn("--dsn", body)
+        self.assertEqual(self.req("/clients/new", "owner", {"name": "x", "engine": "files", "every": 6, "rto": 3600, "max_age": 3})[0], 400)
 
     # ---------- notifikasi
 

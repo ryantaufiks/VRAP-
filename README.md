@@ -6,23 +6,46 @@ English | [Bahasa Indonesia](README.id.md)
 
 Encrypted backups that the agent cannot delete, recovery-tested automatically, with an evidence report.
 
-**Status 0.12.1: prototype.** Linux clients with PostgreSQL. The Windows agent for SQL Server was tested on one
-Windows Server 2022 (Server Core) machine with SQL Server 2022 Express, in an earlier version. Do not use it for real client data yet.
+**Status 0.16.0: prototype.** Linux and Windows clients: folders, with or without a database (PostgreSQL on Linux, SQL Server on Windows).
+The Windows agent was tested on one Windows Server 2022 (Server Core) machine with SQL Server 2022 Express, in an earlier version. Backing up
+folders on Windows 11 has not been tried on a real machine yet. Do not use VRAP for real client data yet.
 
 ## Install the server (Ubuntu 24.04 or Debian 13)
 
 Tested so far: main server on Ubuntu 24.04, second server on Debian 13, and clients on both, over a network between two VMs.
 
-    sudo apt install ./vrap-server_0.12.1_amd64.deb
+    sudo apt install ./vrap-server_0.16.0_amd64.deb
     sudo vrap-server init --host backup.example.com
     sudo systemctl restart vrap-server
     sudo vrap-server add-client shop-a --tables customers,orders --out shop-a.enroll
 
 Open TCP port 8443 to the client machines. `shop-a.enroll` contains secret keys: send it over a secure channel.
 
-## Install the agent (on the client machine)
+## Clients with folders only (Linux or Windows)
 
-    sudo apt install ./vrap-agent_0.12.1_amd64.deb
+Add the client in the dashboard, or on the server with `sudo vrap-server add-client laptop --out laptop.enroll`. For a laptop that is often
+off, add `--max-age-hours 72`, so it is not reported as overdue every night. Then on the client:
+
+    sudo vrap-agent setup --enroll laptop.enroll --files /home/me/Documents --files /srv/data      # Linux
+    .\vrap-agent-0.16.0.exe setup --enroll laptop.enroll --files "C:\Users\me\Documents"          # Windows, PowerShell as Administrator
+
+- Repeat `--files` for each folder. Change them later with `vrap-agent folders --add FOLDER`, `--remove`, `--exclude NAME`, `--include NAME`.
+  What is backed up can only be changed on the client, never from the server.
+- Caches and trash are left out: `.cache`, `node_modules`, `__pycache__`, recycle bins and similar. `setup` prints the list.
+  Use `--no-default-excludes` to back up everything.
+- Files that cannot be read are left out of the backup, counted, and shown on the client page and in the report. With OneDrive, files that
+  only exist in the cloud are among them.
+- The agent needs free space equal to the folders, because it first makes a temporary copy. The VRAP server also needs that much for the test.
+- The recovery test restores every file and compares it with the record made on the client. There is no database to start, so it does not
+  prove that a program can use the files.
+- Personal folders often hold a few encrypted files, so the ransomware check looks for changes: 3 or more files that turn into random data,
+  10 or more new random files, a touched decoy file, or more than half of the files changed (at least 10).
+- **Tidied up a lot of files?** The backup is then marked suspect. Check it, then choose "Was this change intended?" on the client page, or
+  run `sudo vrap-server accept-backup CLIENT ID --reason "..."`. The reason is shown in the report.
+
+## Install the agent for PostgreSQL (on the client machine)
+
+    sudo apt install ./vrap-agent_0.16.0_amd64.deb
 
 Create a read-only database user (replace `PASSWORD`):
 
@@ -64,7 +87,7 @@ The `Developer` edition is only for development and testing. For a paid service,
 
 **On Windows Server**, open PowerShell as Administrator with an account that is a SQL Server sysadmin:
 
-    .\vrap-agent-0.12.1.exe setup --enroll shop-b.enroll --files D:\Data --database Shop
+    .\vrap-agent-0.16.0.exe setup --enroll shop-b.enroll --files D:\Data --database Shop
     & "C:\Program Files\VRAP Agent\vrap-agent.exe" backup
     del shop-b.enroll
 
@@ -101,7 +124,7 @@ then add `--enroll shop-a.enroll`):
     sudo vrap-agent restore ID --to /srv/restored --database shop_restored --owner APPLICATION_USER
 
 On Windows, from PowerShell as Administrator with a SQL Server sysadmin account (for a replacement machine, run
-`.\vrap-agent-0.12.1.exe` and add `--enroll shop-b.enroll`, plus `--instance SQLEXPRESS` if needed):
+`.\vrap-agent-0.16.0.exe` and add `--enroll shop-b.enroll`, plus `--instance SQLEXPRESS` if needed):
 
     & "C:\Program Files\VRAP Agent\vrap-agent.exe" restore ID --to D:\Restored --database Shop_Restored
 
@@ -110,6 +133,7 @@ Every file is checked against the backup record, and the rows of the required ta
 **5. Check the result, then point the application** to the new database and copy the contents of `files` to where the application expects them.
 
 **6. Replacement machine only:** run `vrap-agent setup` with the same enrollment so that backups continue, then create the recovery kit again.
+Put the data in folders with the same names as before. With other names the next backup looks like a mass change, and you have to accept it once.
 
 - Only administrators can open the result folder. On Windows, **copy** its contents instead of moving them, so that they take the permissions of the target folder.
 - Linux: file owners and permissions are restored. Windows: file permissions are not.

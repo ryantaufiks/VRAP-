@@ -40,8 +40,10 @@ ERRORS = {
     "client_name": "ID pendek hanya boleh huruf kecil, angka, dan tanda hubung.",
     "client_exists": "Klien dengan ID itu sudah ada.",
     "official": "Pakai paling banyak 100 karakter dalam satu baris.",
-    "tables": "Isi paling sedikit satu nama tabel.",
+    "tables": "Untuk database, isi paling sedikit satu nama tabel.",
     "engine": "Sistem itu belum disiapkan di server ini.",
+    "max_age": "Batas terlambat harus angka jam, paling sedikit sama dengan jarak antar backup dan paling banyak 720.",
+    "accept": "Yang bisa disetujui hanya backup terbaru, dan hanya selama ia ditandai mencurigakan.",
     "every": "Pilih jarak antar backup dari 1 sampai 24 jam.",
     "rto": "Pilih target waktu pulih.",
     "max_gb": "Batas penyimpanan harus angka lebih dari 0, atau kosong.",
@@ -60,7 +62,7 @@ ERRORS = {
 }
 FIELD = {"login": "email", "code": "code", "setup": "setup", "weak": "password", "repeat": "again", "confirm": "confirm", "email": "email", "name": "name",
          "until": "until", "exists": "email", "one_client": "clients", "client": "clients", "role": "role", "client_name": "name", "client_exists": "name", "official": "official", "tables": "tables", "engine": "engine",
-         "every": "every", "rto": "rto", "max_gb": "max_gb", "limit_low": "max_gb", "keep": "daily", "timezone": "timezone", "token": "bot", "chat": "chat", "smtp": "host", "address": "from", "smtp_password": "password"}
+         "every": "every", "rto": "rto", "max_gb": "max_gb", "limit_low": "max_gb", "keep": "daily", "max_age": "max_age", "timezone": "timezone", "token": "bot", "chat": "chat", "smtp": "host", "address": "from", "smtp_password": "password"}
 WHAT = {
     "signin": "Masuk", "lock": "Dikunci 15 menit karena terlalu banyak percobaan", "signout": "Keluar", "setup": "Menyiapkan akun", "password": "Mengganti sandi",
     "codes": "Membuat kode pemulihan baru", "user_add": "Menambah pengguna", "user_edit": "Mengubah pengguna", "user_reset": "Mengatur ulang akun",
@@ -68,7 +70,7 @@ WHAT = {
     "client_add": "Menambah klien", "client_renew": "Membuat pendaftaran baru untuk klien", "limit": "Mengubah batas atau lama simpan", "copy_on": "Menyalakan salinan kedua",
     "copy_off": "Mematikan salinan kedua", "accept": "Menerima salinan dari server lain", "kit": "Membuat recovery kit", "branding": "Mengubah identitas laporan",
     "notify": "Mengubah notifikasi", "client_file": "Mengunduh file pendaftaran klien", "change_ask": "Meminta perubahan yang mengurangi perlindungan", "change_cancel": "Membatalkan perubahan yang ditunda",
-    "change_done": "Perubahan yang ditunda mulai berlaku", "prune": "Membuang backup lama", "suspect": "Backup ditandai mencurigakan", "failed": "Backup gagal dipulihkan",
+    "change_done": "Perubahan yang ditunda mulai berlaku", "accept_backup": "Menyetujui perubahan besar di backup", "prune": "Membuang backup lama", "suspect": "Backup ditandai mencurigakan", "failed": "Backup gagal dipulihkan",
 }
 TEXTS = {x for v in ROLES.values() for x in v} | set(ERRORS.values()) | set(WHAT.values())
 
@@ -234,7 +236,7 @@ def users(d, done=""):
     mine, own, every = yes(_("Yang ditugaskan")), yes(_("Perusahaannya")), yes(_("Semua klien"))
     nobody = yes(_("Tidak seorang pun")) * 4
     can = ((_("Melihat status dan laporan"), every + mine + mine + own), (_("Membaca catatan audit"), every + mine + mine + no), (_("Melihat kondisi server"), yes(_("Ya")) + no * 3),
-           (_("Mengubah batas dan lama simpan"), every + mine + no * 2), (_("Menambah klien dan mengatur notifikasi"), yes(_("Ya")) + no * 3),
+           (_("Mengubah batas, lama simpan, dan menyetujui perubahan besar"), every + mine + no * 2), (_("Menambah klien dan mengatur notifikasi"), yes(_("Ya")) + no * 3),
            (_("Mengatur pengguna"), yes(_("Ya")) + no * 3), (_("Membuka file di dalam backup"), nobody), (_("Menghapus backup"), nobody))
     head = lambda *x: "<thead><tr>" + "".join(f"<th scope=col>{t}</th>" for t in x) + "</tr></thead>"
     return page(_("Pengguna dan peran"), f"{done}<div class=lead><div><h1>{_('Pengguna dan peran')}</h1><p class=mut>{_('Tiap orang hanya melihat klien yang ditugaskan kepadanya. Yang lain disembunyikan, termasuk namanya.')}</p></div>"

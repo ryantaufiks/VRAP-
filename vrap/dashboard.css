@@ -61,7 +61,7 @@ button,.btn{font:inherit;font-weight:500;min-height:44px;padding:.55rem 1.15rem;
 button:hover,.btn:hover{border-color:var(--ink)}.pri{background:var(--ink);color:var(--page);border-color:var(--ink)}.pri:hover{opacity:.85}.danger{color:var(--red);border-color:var(--red)}
 .lead{display:flex;flex-wrap:wrap;gap:.8rem 1.5rem;justify-content:space-between;align-items:center;margin-bottom:1.1rem}.lead>div{flex:1 1 320px;max-width:68ch}
 .under{padding:0 1.25rem .6rem;margin-top:-.8rem}h1+p.mut{margin-bottom:1rem}
-.acts{flex:0 1 auto!important;display:flex;flex-wrap:wrap;gap:.6rem}h3{font-size:1rem;font-weight:500;margin:1.4rem 0 0}details{margin-top:1.2rem;border-top:1px solid var(--line);padding-top:.6rem}summary{cursor:pointer;padding:.5rem 0;min-height:44px;font-weight:500}
+.acts{flex:0 1 auto!important;display:flex;flex-wrap:wrap;gap:.6rem}h3{font-size:1rem;font-weight:500;margin:1.4rem 0 0}details{margin-top:1.2rem;border-top:1px solid var(--line);padding-top:.6rem}.pad>details:first-child{margin:0;padding:0;border:0}summary{cursor:pointer;padding:.5rem 0;min-height:44px;font-weight:500}
 .field{margin:1rem 0;max-width:460px}.field label,legend{display:block;font-weight:500}.field .small{display:block}
 input,select{font:inherit;width:100%;min-height:46px;margin-top:.35rem;padding:.5rem .85rem;border:1px solid var(--edge);border-radius:12px;background:var(--card);color:var(--ink)}
 input[type=radio],input[type=checkbox]{width:24px;height:24px;min-height:0;margin:0;flex:none;accent-color:var(--ink)}input[aria-invalid]{border:2px solid var(--red)}input[readonly]{background:var(--page)}

@@ -232,7 +232,7 @@ class DashboardTest(unittest.TestCase):
         wait = [{"id": "1", "what": "notify_off", "client": "", "args": {"channel": "email"}, "who": "a", "reason": "x", "asked": now, "due": now},
                 {"id": "2", "what": "keep", "client": "x", "args": {"keep": [2, 7, 30]}, "who": "a", "reason": "x", "asked": now, "due": now}]
         form = {"engines": ["postgres", "mssql"], "people": [{"email": "a@b.co", "name": "A", "role": "auditor"}]}
-        one = {"name": "x", "official": "X", "max_gb": None, "rto": 90, "full": 2, "daily": 30, "monthly": 365, "used": 1e9, "every": 6}
+        one = {"name": "x", "official": "X", "max_gb": None, "rto": 90, "full": 2, "daily": 30, "monthly": 365, "used": 1e9, "every": 6, "max_age": 8}
         note = notify_view = {"health": "OK", "language": "en", "telegram": {"on": True, "chat": "1", "failing": True}, "personal": ["a@b.co"], "pending": wait[:1],
                               "email": {"on": True, "failing": False, "saved": True, "host": "h", "port": "25", "user": "u", "from": "f", "to": "t"}}
         off = notify_view | {"pending": [], "telegram": note["telegram"] | {"on": False}}

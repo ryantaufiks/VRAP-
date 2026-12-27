@@ -71,9 +71,9 @@ class RepoTest(unittest.TestCase):
                 for p in self.repo_dir.rglob("*") if p.is_file() and p.parent.name != "locks"}
 
     def test_full_flow_recommends_clean_point(self):
-        good = agent_backup(self.cfg, self.remote)
+        good = agent_backup(self.cfg, self.remote)[0]
         self.encrypt()
-        bad = agent_backup(self.cfg, self.remote)
+        bad = agent_backup(self.cfg, self.remote)[0]
         reports = verify_all(self.repo_dir, self.key, self.policy)
         self.assertEqual([(r["id"], r["verdict"]) for r in reports], [(good[:8], "LULUS"), (bad[:8], "CURIGA")],
                          [r["problems"] for r in reports])
@@ -86,7 +86,7 @@ class RepoTest(unittest.TestCase):
         self.assertNotEqual(restic(self.repo_dir, "salah", "snapshots", "--no-lock", check=False).returncode, 0)
 
     def test_hijacked_agent_cannot_destroy_backup(self):
-        good = agent_backup(self.cfg, self.remote)
+        good = agent_backup(self.cfg, self.remote)[0]
         before = self.state()
         try:  # Restic mengulang DELETE yang ditolak +-1 menit; bukti utamanya perbandingan state di bawah.
             self.assertNotEqual(self.attacker("forget", good, "--prune", timeout=12).returncode, 0)
@@ -111,7 +111,7 @@ class RepoTest(unittest.TestCase):
 
     def test_forged_date_does_not_win(self):
         """Penyerang mengirim snapshot terenkripsi bertanggal lampau dan masa depan."""
-        good = agent_backup(self.cfg, self.remote)
+        good = agent_backup(self.cfg, self.remote)[0]
         self.encrypt()
         for when in ("2001-01-01 00:00:00", "2099-01-01 00:00:00"):
             (self.work / "x").mkdir(exist_ok=True)

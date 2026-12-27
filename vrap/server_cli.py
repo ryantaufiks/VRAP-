@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import accounts, dashboard, manager, notify, offsite, pages, retention, settings, stores
 from .i18n import LANGS, lang, message, state as word
-from .lab import PG_BIN, restore_in_sandbox
+from .lab import PG_BIN, decoys, restore_in_sandbox
 from .repo import BIN, restic, server_snapshots, server_verify
 from .report import render, ts
 from .s3 import S3Error
@@ -87,7 +87,7 @@ def reload_server():
 
 
 SAYS = {"client_name": "client names may only use lowercase letters, digits and hyphens", "client_exists": "that client already exists",
-        "tables": "--tables needs at least one table", "engine": "the SQL Server lab is not set up; see: vrap-server mssql-setup --help",
+        "tables": "--tables needs at least one table; use --engine files for folders without a database", "reason": "--reason must be one line, at most 200 characters", "accept": "only the latest backup can be accepted, and only while it is marked suspect", "engine": "the SQL Server lab is not set up; see: vrap-server mssql-setup --help",
         "every": "--every-hours must be 1 to 24", "canary": "the original decoy file is not in any backup; register this machine as a new client"}
 
 
@@ -95,15 +95,17 @@ def new_canary():
     return "name,position,salary\n" + "".join(f"Employee {secrets.token_hex(3)},Staff,{3_000 + secrets.randbelow(9_000)}\n" for _ in range(60))
 
 
-def create_client(name, tables, every=1, engine="postgres", rto=3600, max_gb=20, max_age=None):
+def create_client(name, tables, every=1, engine="files", rto=3600, max_gb=20, max_age=None):
     """Kunci, akun append-only, dan tempat simpan baru. Mengembalikan isi file pendaftaran."""
     cfg = config()
     if not settings.NAME.fullmatch(name):
         raise accounts.Refused("client_name")
-    if not tables:
+    if not tables and engine != "files":
         raise accounts.Refused("tables")
     if not 1 <= every <= 24:
         raise accounts.Refused("every")
+    if engine == "files":
+        tables = []
     if engine not in engines(cfg):
         raise accounts.Refused("engine")
     password, key, canary, repo = secrets.token_hex(24), secrets.token_hex(32), new_canary(), STATE / "repos" / name
@@ -129,10 +131,14 @@ def renew_client(name):
     with lock(STATE / "clients.lock", wait=True):
         c, snaps, canary = json.loads(path.read_text()), server_snapshots(STATE / "repos" / name), None
         where, want = next(iter(c["policy"]["canaries"].items()))
+        known = decoys(load(f"baseline/{name}.json", {}), where) or [where]  # beberapa folder: satu umpan di tiap folder
         for snap, _ in reversed(snaps):  # isi umpan hanya ada di backup
-            r = restic(STATE / "repos" / name, c["key"], "dump", "--no-lock", snap, "/" + where, check=False)
-            if not r.returncode and hashlib.sha256(r.stdout.encode()).hexdigest() == want:
-                canary = r.stdout
+            for path in known:
+                r = restic(STATE / "repos" / name, c["key"], "dump", "--no-lock", snap, "/" + path, check=False)
+                if not r.returncode and hashlib.sha256(r.stdout.encode()).hexdigest() == want:
+                    canary = r.stdout
+                    break
+            if canary:
                 break
         if canary is None:
             if snaps:
@@ -146,11 +152,11 @@ def renew_client(name):
 
 
 def engines(cfg):
-    return ["postgres"] + (["mssql"] if cfg.get("mssql_pid") else [])
+    return ["files", "postgres"] + (["mssql"] if cfg.get("mssql_pid") else [])
 
 
 def cmd_add_client(a):
-    file = account(create_client, a.name, [t for t in a.tables.split(",") if t], a.every_hours, a.engine, a.rto, a.max_gb, a.max_age_hours)
+    file = account(create_client, a.name, [t for t in (a.tables or "").split(",") if t], a.every_hours, a.engine or ("postgres" if a.tables else "files"), a.rto, a.max_gb, a.max_age_hours)
     json.dump(file, a.out_file, indent=1)
     a.out_file.close()
     audit("client_add", a.name)
@@ -189,8 +195,9 @@ class Actions:
     def client_add(self, f):
         official = settings.line(f.get("official"), why="official")
         name = str(f.get("name", "")).strip()
-        file = create_client(name, settings.tables(f.get("tables")), settings.whole(f.get("every"), 1, 24, "every"), str(f.get("engine") or "postgres"),
-                             settings.whole(f.get("rto"), 60, 7 * 86400, "rto"), settings.gigabytes(f.get("max_gb")))
+        engine, every = str(f.get("engine") or "files"), settings.whole(f.get("every"), 1, 24, "every")
+        file = create_client(name, settings.tables(f.get("tables"), engine != "files"), every, engine, settings.whole(f.get("rto"), 60, 7 * 86400, "rto"),
+                             settings.gigabytes(f.get("max_gb")), settings.whole(f["max_age"], every, 720, "max_age") if f.get("max_age") else None)
         if official:
             change_brand(lambda b: b["clients"].update({name: official}))
         self.refresh()
@@ -203,7 +210,7 @@ class Actions:
         c = json.loads((STATE / "clients" / f"{name}.json").read_text())
         full, daily, monthly = c.get("keep", retention.KEEP)
         return {"name": name, "official": load("branding.json", {}).get("clients", {}).get(name, ""), "max_gb": c.get("max_gb"), "rto": c["policy"]["rto_seconds"],
-                "full": full, "daily": daily, "monthly": monthly, "used": used(name), "every": c.get("every_hours", 24)}
+                "full": full, "daily": daily, "monthly": monthly, "used": used(name), "every": c.get("every_hours", 24), "max_age": c["max_age_hours"]}
 
     def client_plan(self, name, f):
         """Periksa isian dulu; masa simpan yang lebih pendek tidak ikut diterapkan, tetapi ditunda oleh pemanggil."""
@@ -213,21 +220,30 @@ class Actions:
         new = {"official": settings.line(f.get("official"), why="official"), "rto": settings.whole(f.get("rto"), 60, 7 * 86400, "rto"), "max_gb": settings.gigabytes(f.get("max_gb"))}
         if new["max_gb"] and new["max_gb"] != now["max_gb"] and new["max_gb"] * 1e9 <= now["used"]:
             raise accounts.Refused("limit_low")
-        shorter = any(a < b for a, b in zip(keep, old))
-        if keep != old and not shorter:
+        age, later = settings.whole(f.get("max_age"), min(now["every"], now["max_age"]), 720, "max_age"), []
+        if any(a < b for a, b in zip(keep, old)):
+            later.append(("keep", {"keep": keep}))
+        elif keep != old:
             new["keep"] = keep
-        says = {"official": lambda v: f"name {v or '-'}", "rto": lambda v: f"target {v} s", "max_gb": lambda v: f"{v or 'no limit'} GB" if v else "no limit", "keep": lambda v: "keep " + ",".join(map(str, v))}
-        return {"keep": keep, "shorter": shorter, "new": new, "info": ", ".join(says[k](v) for k, v in new.items() if k == "keep" or v != now[k])}
+        if age > now["max_age"]:
+            later.append(("max_age", {"hours": age}))  # alarm "backup berhenti datang" jadi lebih lambat
+        elif age < now["max_age"]:
+            new["max_age"] = age
+        says = {"official": lambda v: f"name {v or '-'}", "rto": lambda v: f"target {v} s", "max_gb": lambda v: f"{v or 'no limit'} GB" if v else "no limit", "keep": lambda v: "keep " + ",".join(map(str, v)), "max_age": lambda v: f"overdue after {v} h"}
+        return {"later": later, "new": new, "info": ", ".join(says[k](v) for k, v in new.items() if k == "keep" or v != now[k])}
 
     def client_apply(self, name, plan):
         new = plan["new"]
 
         def fn(c):
             c["max_gb"], c["policy"]["rto_seconds"] = new["max_gb"], new["rto"]
-            c["keep"] = new.get("keep", c.get("keep", retention.KEEP))
+            c["keep"], c["max_age_hours"] = new.get("keep", c.get("keep", retention.KEEP)), new.get("max_age", c["max_age_hours"])
         change_client(name, fn)
         change_brand(lambda b: b["clients"].update({name: new["official"]}) if new["official"] else b["clients"].pop(name, None))
         enforce_limits({name: used(name)})
+
+    def accept(self, name, id, who, reason):
+        return accept_backup(name, id, who, reason)
 
     def brand_save(self, f):
         name, contact, zone = settings.line(f.get("name"), why="official"), settings.line(f.get("contact"), why="official"), settings.timezone(f.get("timezone"))
@@ -326,6 +342,8 @@ def apply_pending(now=None):
     for p in settings.Pending(STATE).due(now or time.time()):
         if p["what"] == "keep" and p["client"] in clients():
             change_client(p["client"], lambda c: c.update(keep=p["args"]["keep"]))
+        elif p["what"] == "max_age" and p["client"] in clients():
+            change_client(p["client"], lambda c: c.update(max_age_hours=p["args"]["hours"]))
         elif p["what"] == "notify_off":
             with lock(STATE / "notify.lock", wait=True):
                 conf = settings.without(load("notify.json"), p["args"]["channel"])
@@ -333,7 +351,7 @@ def apply_pending(now=None):
                     write_json(STATE / "notify.json", conf)
                 else:
                     (STATE / "notify.json").unlink(missing_ok=True)
-        audit("change_done", p["client"], info=p["args"].get("channel", "") + " off" if p["what"] == "notify_off" else f"keep {','.join(map(str, p['args']['keep']))}")
+        audit("change_done", p["client"], info=settings.describe(p))
 
 
 def wait_clock():
@@ -400,6 +418,28 @@ def cmd_mssql_setup(a):
     print("SQL Server lab ready." + (" The Developer edition must NOT be used for production services." if a.edition == "Developer" else ""))
 
 
+def accept_backup(name, id, who, reason):
+    """Catat bahwa perubahan besar di backup terbaru memang disengaja. Uji berikutnya menjadikannya titik bersih dan pembanding baru."""
+    reports, snaps = load_reports(name), server_snapshots(STATE / "repos" / name)
+    last = reports[-1] if reports else None
+    if not last or last["verdict"] != "CURIGA" or last["snapshot"] != snaps[-1][0] or last["id"] != id:
+        raise accounts.Refused("accept")
+    d = STATE / "accepted"
+    d.mkdir(mode=0o700, exist_ok=True)
+    write_json(d / f"{last['snapshot']}.json", {"client": name, "who": who, "reason": reason, "t": time.time()})
+    return id
+
+
+def cmd_accept_backup(a):
+    config()
+    if a.name not in clients():
+        die(f"client {a.name} does not exist")
+    who = os.environ.get("SUDO_USER") or pwd.getpwuid(os.getuid()).pw_name
+    account(accept_backup, a.name, a.id, who, account(settings.line, a.reason, 200, True, "reason"))
+    audit("accept_backup", a.name, info=f"backup {a.id}: {a.reason}")
+    print("Accepted. Test it again now: sudo vrap-server verify")
+
+
 def cmd_verify(a):
     cfg = config()
     names = [a.client] if a.client else clients()
@@ -416,12 +456,17 @@ def cmd_verify(a):
             rdir.mkdir(mode=0o700, exist_ok=True)
             snaps = server_snapshots(repo)
             todo = [s for s in snaps if not (rdir / f"{s[0]}.json").exists()]
+            okay = load(f"accepted/{snaps[-1][0]}.json") if snaps else None
+            if okay and snaps[-1] not in todo and load(f"reports/{name}/{snaps[-1][0]}.json")["verdict"] == "CURIGA":
+                todo.append(snaps[-1])
             if a.retest and snaps and snaps[-1] not in todo:
                 todo.append(snaps[-1])
             for snap, received in todo:
                 base = json.loads(bfile.read_text()) if bfile.exists() else None
                 rep = server_verify(repo, c["key"], snap, received, c["policy"] | {"mssql_pid": cfg.get("mssql_pid")}, base)
                 inv = rep.pop("inventory")
+                if okay and snap == snaps[-1][0] and rep["verdict"] == "CURIGA":  # hanya tanda ransomware yang bisa disetujui, bukan backup yang gagal pulih
+                    rep |= {"verdict": "LULUS", "accepted": {k: okay[k] for k in ("who", "reason", "t")}}
                 if any("No space left on device" in p for p in rep["problems"]):
                     # Salah server, bukan salah backup: jangan dicatat GAGAL, coba lagi pada jadwal berikutnya.
                     print(f"{name} {snap[:8]} COULD NOT BE TESTED: the server disk filled up while restoring. Free some space in {os.environ['TMPDIR']}.")
@@ -503,7 +548,7 @@ def summary(sizes=None):
     off, out = offsite_confs(), []
     fields = ("id", "client", "backup_time", "tested_at", "verdict", "rto_seconds", "rto_target", "problems", "signals")
     brief = lambda r: {k: r[k] for k in fields} | {
-        "files": r.get("files"), "changed": r.get("changed"), "checks": [{k: c[k] for k in ("name", "expect", "got", "ok")} for c in r["checks"]]}
+        "files": r.get("files"), "changed": r.get("changed"), "skipped": len(r.get("skipped") or []), "missed": (r.get("skipped") or [])[:5], "accepted": r.get("accepted"), "checks": [{k: c[k] for k in ("name", "expect", "got", "ok")} for c in r["checks"]]}
     metrics, days, now = load("metrics.json", {}), {}, time.time()
     sizes = sizes or metrics.get("sizes", {})
     for name in clients():
@@ -516,7 +561,7 @@ def summary(sizes=None):
             own[day] = counts
         out.append({"name": name, "state": state, "last_backup": last, "clean": clean and brief(clean),
                     "snapshots": len(server_snapshots(STATE / "repos" / name)), "max_age_hours": c["max_age_hours"],
-                    "rto_target": c["policy"]["rto_seconds"], "reports": [brief(r) for r in reports[-90:]],
+                    "rto_target": c["policy"]["rto_seconds"], "engine": c["policy"].get("engine", "postgres"), "reports": [brief(r) for r in reports[-90:]],
                     "copy": copy_state(name, off), "days": own,
                     "copies": copy_states(name, off), "size": sizes.get(name), "max_gb": c.get("max_gb"), "full": is_full(name, sizes.get(name, 0))})
     disk = shutil.disk_usage(STATE)
@@ -1053,8 +1098,8 @@ def main():
     c.add_argument("--out", required=True)
     c = s.add_parser("add-client", help="register a new client")
     c.add_argument("name")
-    c.add_argument("--tables", required=True, help="required tables, separated by commas")
-    c.add_argument("--engine", choices=("postgres", "mssql"), default="postgres", help="client database; mssql is for the Windows agent")
+    c.add_argument("--tables", help="required tables, separated by commas; leave out for folders only")
+    c.add_argument("--engine", choices=("files", "postgres", "mssql"), help="files: folders only, Linux or Windows (default without --tables); mssql is for the Windows agent")
     c.add_argument("--rto", type=int, default=3600, help="recovery time target (seconds)")
     c.add_argument("--every-hours", type=int, default=1, help="hours between backups, 1 to 24 (default: 1)")
     c.add_argument("--max-age-hours", type=int, help="backup age that counts as overdue (default: backup interval + 2)")
@@ -1098,6 +1143,10 @@ def main():
     c.add_argument("--from", dest="source", choices=tuple(stores.STORES), help="copy to use (default: a locked one first)")
     c = s.add_parser("offsite-remove", help="stop copying to one location")
     c.add_argument("kind", choices=tuple(stores.STORES))
+    c = s.add_parser("accept-backup", help="a large change in the latest backup was intended: treat it as clean")
+    c.add_argument("name")
+    c.add_argument("id", help="backup ID, for example 757a9c88")
+    c.add_argument("--reason", required=True, help="kept in the audit log and shown in the report")
     c = s.add_parser("limit", help="show or change one client's storage limit and retention")
     c.add_argument("name")
     c.add_argument("--max-gb", type=gigabytes, help="0 means no limit")

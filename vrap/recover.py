@@ -105,12 +105,15 @@ def recover(remote, snapshot, target, database=None, owner=None, admin_dsn=None,
                          f"The result was left in {target} and no database was created. Use another clean point if there is one.")
     files = sum(p.is_file() for p in (target / "files").rglob("*"))
     say(f"Files   : {files} files in {target / 'files'}, all matching the backup record")
+    dump = target / "db.dump"
+    if db and not dump.exists():
+        raise ValueError(f"this backup has no database; the files are in {target}")
     if db:
         say(f"Restoring database {database} ...")
-        db.restore(target / "db.dump", counts)
+        db.restore(dump, counts)
         say(f"Database: {database}, " + ", ".join(f"{t} {n} rows" for t, n in counts.items()))
-    else:
-        say(f"Database: not restored (add --database NEW_NAME); the dump is at {target / 'db.dump'}")
+    elif dump.exists():
+        say(f"Database: not restored (add --database NEW_NAME); the dump is at {dump}")
 
 
 class Enrolled:
@@ -118,8 +121,8 @@ class Enrolled:
 
     def __init__(self, path):
         e = json.loads(Path(path).read_text())
-        if e["version"] != 1 or e.get("engine", "postgres") != "postgres":
-            raise ValueError("this enrollment file is not for a PostgreSQL client")
+        if e["version"] != 1 or e.get("engine", "postgres") == "mssql":
+            raise ValueError("this enrollment file is for SQL Server; use vrap-agent.exe on Windows")
         self.remote = {k: e[k] for k in ("repo", "key", "user", "password")}
         self.cert = e["cacert"]
 

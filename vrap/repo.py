@@ -18,6 +18,8 @@ def restic(repo, key, *args, user=None, password=None, cacert=None, cwd=None, ch
         env |= {"RESTIC_REST_USERNAME": user, "RESTIC_REST_PASSWORD": password}
     cmd = [str(BIN / "restic"), "--no-cache", *(["--cacert", str(cacert)] if cacert else []), *args]
     r = subprocess.run(cmd, env=env, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=timeout)
+    if check and r.returncode and user and "401" in r.stderr:
+        raise RuntimeError("the server refused this agent. Either its storage limit is reached, or a new enrollment file was made. Ask your VRAP administrator.")
     if check and r.returncode:
         raise RuntimeError(f"restic {args[0]} failed: {r.stderr[-600:]}")
     return r
@@ -27,13 +29,13 @@ def agent_backup(cfg, remote):
     """Sisi klien. remote: argumen koneksi restic (repo, key, user, password, cacert)."""
     with tempfile.TemporaryDirectory(prefix="rp-stage-") as tmp:
         stage = Path(tmp) / "data"
-        collect(cfg, stage)
+        manifest = collect(cfg, stage)
         auth = {k: remote[k] for k in ("user", "password", "cacert")}
         # Proses yang terputus atau penyerang bisa meninggalkan kunci yang memblokir semua backup berikutnya.
         # Aman dihapus: tiap repo hanya punya satu penulis (dijaga backup.lock) dan server membaca tanpa kunci.
         restic(remote["repo"], remote["key"], "unlock", "--remove-all", **auth)
         r = restic(remote["repo"], remote["key"], "backup", "--json", "--host", cfg["client"], ".", cwd=stage, **auth)
-    return json.loads(r.stdout.splitlines()[-1])["snapshot_id"]
+    return json.loads(r.stdout.splitlines()[-1])["snapshot_id"], manifest["skipped"]
 
 
 def server_snapshots(repo_dir):

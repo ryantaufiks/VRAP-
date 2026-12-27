@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -27,7 +28,13 @@ func unschedule() error                            { return nil }
 func sqlHost(instance string, _ url.Values) string { return instance }
 
 func secureDirs(string) error {
-	return os.MkdirAll(dataDir(), 0o700)
+	return errors.Join(os.MkdirAll(dataDir(), 0o700), os.MkdirAll(stagingDir(), 0o700))
+}
+
+func freeSpace(dir string) (int64, error) {
+	var s syscall.Statfs_t
+	err := syscall.Statfs(dir, &s)
+	return int64(s.Bavail) * int64(s.Bsize), err
 }
 
 func secureTarget(string) error { return nil }

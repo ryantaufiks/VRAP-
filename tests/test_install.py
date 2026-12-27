@@ -125,7 +125,7 @@ class InstallTest(unittest.TestCase):
         r = restore(good["id"], "--to", out, *new, "toko_pulih", "--owner", "aplikasi")
         self.assertIn("Done.", r)
         self.assertEqual(out.stat().st_mode & 0o777, 0o700)
-        self.assertEqual((out / "files/d3.txt").read_text(), "Faktur 3\n" * 300)
+        self.assertEqual((out / "files/files/d3.txt").read_text(), "Faktur 3\n" * 300)
         self.assertEqual(self.psql("toko_pulih", "SELECT count(*) FROM orders"), self.psql("postgres", "SELECT count(*) FROM orders"))
         self.assertEqual(self.psql("toko_pulih", "SELECT DISTINCT tableowner FROM pg_tables WHERE schemaname='public'"), "aplikasi")
         self.assertEqual({p.name: p.read_bytes() for p in files.iterdir()}, before)  # data lama tidak disentuh
@@ -139,7 +139,7 @@ class InstallTest(unittest.TestCase):
         (self.tmp / "aconf/agent.json").unlink()
         restore(good["id"], "--to", self.tmp / "baru", "--enroll", self.tmp / "e2")
         self.run_("agent", "setup", "--enroll", self.tmp / "e2", "--dsn", self.dsn.rsplit(" dbname=", 1)[0] + " dbname=toko_pulih",
-                  "--files", self.tmp / "baru/files")
+                  "--files", self.tmp / "baru/files/files")
         self.run_("agent", "backup")
         self.assertIn(" PASSED ", self.run_("server", "verify"))
         self.interrupted_and_full(self.tmp / "state")

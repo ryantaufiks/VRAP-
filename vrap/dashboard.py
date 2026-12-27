@@ -321,7 +321,7 @@ def changed(rs):
             f"{columns(items, _('File berubah tiap backup'))}")
 
 
-def detail(d, c, now, demo=False):
+def detail(d, c, now, demo=False, error=None, done=False):
     rs, clean, name = c["reports"], c["clean"], e(c["name"])
     why = _(STATES[c["state"]][3])
     if c["state"] == "TERLAMBAT" and rs and rs[-1]["verdict"] != "LULUS":
@@ -344,6 +344,14 @@ def detail(d, c, now, demo=False):
     h = [f"<p class=small><a href='/'>{_('Semua klien')}</a></p><div class=lead><div><h1>{name}</h1></div><div class=acts>{get}</div></div>", fresh("stale", stale_note(d, now), ""),
          fresh("waiting", panels.waiting([p for p in d.get("pending", []) if p["client"] == c["name"]]), ""),
          fresh("hero", status, "card pad" + (" inv" if STATES[c["state"]][1] == "bad" else "")), fresh("tiles", facts, "tiles")]
+    last = rs[-1] if rs else {}
+    if last.get("skipped"):
+        h.append(fresh("skipped", f"{mark('off', _('{n} file tidak ikut di-backup terbaru', n=local(format(last['skipped'], ','))))}<p>{_('Agent tidak bisa membacanya. Biasanya karena sedang dikunci program lain, atau hanya tersimpan di cloud seperti OneDrive.')}</p>"
+                       "<ul>" + "".join(f"<li><code>{e(x)}</code></li>" for x in last.get("missed", [])) + "</ul>"))
+    if last.get("accepted"):
+        h.append(fresh("accepted", f"<p>{_('Perubahan besar di backup ini diperiksa dan disetujui {who} pada {time}: {why}', who=e(last['accepted']['who']), time=ts(last['accepted']['t']), why=e(last['accepted']['reason']))}</p>"))
+    if c["state"] == "CURIGA" and "pending" in d and not demo:
+        h.append(f"<p class=done role=status>{_('Disetujui. Backup ini diuji ulang dalam satu jam, lalu statusnya berubah.')}</p>" if done else panels.accept(c, error))
     moved = changed(rs)
     if moved:
         h.append(fresh("changed", moved))
@@ -361,7 +369,7 @@ def detail(d, c, now, demo=False):
                      + ("<ul>" + "".join(f"<li>{e(message(x))}</li>" for x in found) + "</ul>" if found else f"<span class=mut>{_('tidak ada')}</span>") + "</tr>")
         h.append(fresh("history", "".join(t) + "</tbody></table></div>", "card") + "<p class='mut small'>" + _("Menampilkan paling banyak 90 uji terakhir. "
                  "Lulus berarti data pulih dan tidak ada sinyal yang dikenal, bukan jaminan bebas malware.") + "</p>")
-    return page(c["name"], "".join(h), demo)
+    return page(c["name"], pages.alert(error) + "".join(h), demo, error=bool(error))
 
 
 def day_counts(reports, now):
@@ -583,7 +591,7 @@ class Handler(BaseHTTPRequestHandler):
                 people = form.get("people", [])
                 try:
                     got = self.ask("client_add", **f | {"people": people})
-                    return self.send(200, panels.client_file(got["name"], got["ticket"], f.get("engine")))
+                    return self.send(200, panels.client_file(got["name"], got["ticket"], got["engine"]))
                 except Refused as x:
                     return self.send(400, panels.client_new(self.ask("client_form"), fill, people, str(x)))
             if path == "/clients/file":
@@ -595,12 +603,22 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     got = self.ask("client_renew" if renew else "client_edit", **f | {"name": name})
                     if renew:
-                        return self.send(200, panels.client_file(name, got["ticket"], None, False))
+                        return self.send(200, panels.client_file(name, got["ticket"], got["engine"], False))
                     return self.go(f"/client/{quote(name)}/settings?saved")
                 except Refused as x:
                     if str(x) in ("denied", "missing"):
                         raise
                     return self.send(400, panels.client_edit(c, self.waits(name), None if renew else fill, str(x), parts[3]))
+            if len(parts) == 4 and parts[1] == "client" and parts[3] == "accept":
+                name = unquote(parts[2])
+                try:
+                    self.ask("accept", **f | {"name": name})
+                    return self.go(f"/client/{quote(name)}?accepted")
+                except Refused as x:
+                    if str(x) in ("denied", "missing"):
+                        raise
+                    d = self.ask("client", name=name)
+                    return self.send(400, detail(d, next(c for c in d["clients"] if c["name"] == name), time.time(), error=str(x)))
             if path == "/changes/cancel":
                 self.ask("change_cancel", id=f.get("id", ""))
                 return self.go("/")
@@ -639,7 +657,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, overview(d, now, srv.demo))
         c = next((c for c in d["clients"] if c["name"] == name), None)
         if c and len(parts) == 3:
-            return self.send(200, detail(d, c, now, srv.demo))
+            return self.send(200, detail(d, c, now, srv.demo, done="accepted" in self.path.partition("?")[2]))
         if c and parts[3:] == ["report"] and c["reports"]:
             rs = c["reports"][::-1]
             if c["clean"] and c["clean"]["id"] not in [r["id"] for r in rs]:

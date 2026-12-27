@@ -5,7 +5,8 @@ cd "$(dirname "$0")"
 V=$(cat VERSION); B=$(mktemp -d); trap 'rm -rf "$B"' EXIT; mkdir -p dist; rm -f dist/vrap-*.deb dist/vrap-agent-*.exe
 ./go/build.sh
 build() { # nama, deskripsi, dependensi, modul, biner
-  local n=vrap-$1 r=$B/$1 p; p=$r/usr/lib/$n
+  local n=vrap-$1 r=$B/$1 p rec=; p=$r/usr/lib/$n
+  if [ "$1" = agent ]; then rec=$'Recommends: postgresql-client\n'; fi  # hanya untuk klien yang punya database
   install -d "$r/DEBIAN" "$r/usr/bin" "$p/vrap" "$p/bin" "$r/usr/lib/systemd/system" "$r/usr/share/doc/$n"
   for m in $4; do install -m 0644 "vrap/$m.py" "$p/vrap/"; done
   for b in $5; do install -m 0755 ".tools/bin/$b" "$p/bin/"; done
@@ -31,15 +32,15 @@ main()
 P
   chmod 0755 "$r/usr/bin/$n"
   install -m 0755 packaging/$1/{postinst,prerm,postrm} "$r/DEBIAN/"
-  printf 'Package: %s\nVersion: %s\nArchitecture: amd64\nMaintainer: VRAP <root@localhost>\nSection: admin\nPriority: optional\nDepends: %s\nInstalled-Size: %s\nDescription: %s\n' \
-    "$n" "$V" "$3" "$(du -sk "$r/usr" | cut -f1)" "$2" > "$r/DEBIAN/control"
+  printf 'Package: %s\nVersion: %s\nArchitecture: amd64\nMaintainer: VRAP <root@localhost>\nSection: admin\nPriority: optional\nDepends: %s\n%sInstalled-Size: %s\nDescription: %s\n' \
+    "$n" "$V" "$3" "$rec" "$(du -sk "$r/usr" | cut -f1)" "$2" > "$r/DEBIAN/control"
   dpkg-deb --root-owner-group -Zxz -b "$r" "dist/${n}_${V}_amd64.deb" >/dev/null
 }
 build server "VRAP: append-only backup server with automated recovery tests" \
-  "python3 (>= 3.10), libc6 (>= 2.34), passwd, postgresql, bubblewrap, openssl, ca-certificates" \
-  "__init__ util i18n agent repo lab lab_inner report s3 stores offsite retention notify qr settings pages panels accounts manager dashboard server_cli" "restic rest-server vrap-mssql" &
+  "python3 (>= 3.12), libc6 (>= 2.34), passwd, postgresql, bubblewrap, openssl, ca-certificates" \
+  "__init__ util i18n folders agent repo lab lab_inner report s3 stores offsite retention notify qr settings pages panels accounts manager dashboard server_cli" "restic rest-server vrap-mssql" &
 S=$!
-build agent "VRAP: client backup agent" "python3 (>= 3.10), libc6 (>= 2.34), postgresql-client" \
-  "__init__ util i18n agent repo report recover agent_cli" "restic"
+build agent "VRAP: client backup agent" "python3 (>= 3.10), libc6 (>= 2.34)" \
+  "__init__ util i18n folders agent repo report recover agent_cli" "restic"
 wait $S
 ls -l dist

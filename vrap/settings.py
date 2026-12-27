@@ -46,6 +46,12 @@ class Pending:
         return [r for r in old if r not in new]
 
 
+def describe(row):
+    """Untuk catatan audit, singkat dan selalu bahasa Inggris."""
+    a = row["args"]
+    return {"notify_off": lambda: f"{a['channel']} off", "keep": lambda: "keep " + ",".join(map(str, a["keep"])), "max_age": lambda: f"overdue after {a['hours']} h"}[row["what"]]()
+
+
 def line(v, limit=100, need=False, why="text"):
     v = str(v or "").strip()
     if len(v) > limit or not v.isprintable() or need and not v:
@@ -74,9 +80,9 @@ def gigabytes(v):
     return int(v) if v == int(v) else v
 
 
-def tables(v):
+def tables(v, need=True):
     out = list(dict.fromkeys(t.strip() for t in re.split(r"[,\n]", str(v or "")) if t.strip()))
-    if not out or len(out) > 100 or any(len(t) > 128 or not t.isprintable() for t in out):
+    if need and not out or len(out) > 100 or any(len(t) > 128 or not t.isprintable() for t in out):
         raise Refused("tables")
     return out
 

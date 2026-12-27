@@ -52,8 +52,8 @@ def proof(error, why):
 # ---------- klien
 
 def client_new(d, f=None, people=(), error=None):
-    f = {"name": "", "official": "", "engine": "postgres", "tables": "", "every": 6, "rto": 3600, "max_gb": 20} | (f or {})
-    kinds = {"postgres": _("Linux dengan PostgreSQL"), "mssql": _("Windows dengan SQL Server")}
+    f = {"name": "", "official": "", "engine": "files", "tables": "", "every": 6, "rto": 3600, "max_gb": 20, "max_age": ""} | (f or {})
+    kinds = {"files": _("Folder saja, Linux atau Windows"), "postgres": _("Linux dengan PostgreSQL"), "mssql": _("Windows dengan SQL Server")}
     team = picks("people", [(p["email"], f"<b>{e(p['name'])}</b><span class='mut small'>{_(ROLES[p['role']][0])}, {e(p['email'])}</span>") for p in d["people"]], people)
     hint = "" if "mssql" in d["engines"] else _("SQL Server belum disiapkan di server ini, jadi belum bisa dipilih.")
     body = (f"{alert(error)}<p class=small><a href='/'>{_('Semua klien')}</a></p><h1>{_('Tambah klien')}</h1>"
@@ -63,10 +63,11 @@ def client_new(d, f=None, people=(), error=None):
             + field("name", _("ID pendek"), None if error == "name" else error, _("Huruf kecil, angka, dan tanda hubung. Tidak bisa diganti."), value=f["name"], extra=f"required maxlength=41 {HOST}")
             + f"</section><section class='card pad'><h2>{_('Mesin dan jadwal')}</h2>"
             + select("engine", _("Sistem"), [(k, kinds[k]) for k in d["engines"]], f["engine"], error, hint)
-            + field("tables", _("Tabel yang wajib ada"), error, _("Pisahkan dengan koma. Barisnya dihitung di tiap uji pulih, misalnya customers, orders."), value=f["tables"], extra=f"required {HOST}")
+            + field("tables", _("Tabel yang wajib ada, khusus database"), error, _("Kosongkan untuk folder saja. Pisahkan dengan koma; barisnya dihitung di tiap uji pulih, misalnya customers, orders."), value=f["tables"], extra=HOST)
             + select("every", _("Backup tiap"), [(n, hours(n)) for n in EVERY], f["every"], error)
             + select("rto", _("Target waktu pulih"), targets(int(f["rto"]) if str(f["rto"]).isdecimal() else None), f["rto"], error)
             + field("max_gb", _("Batas penyimpanan, GB"), error, _("Kosongkan untuk tanpa batas."), value=f["max_gb"] or "", extra="inputmode=decimal autocomplete=off")
+            + field("max_age", _("Dianggap terlambat setelah, jam"), error, _("Kosongkan untuk jarak backup ditambah 2 jam. Untuk laptop yang sering dimatikan, pakai 72 atau lebih."), value=f["max_age"], extra="inputmode=numeric autocomplete=off")
             + f"</section><section class='card pad'><h2>{_('Siapa yang boleh melihat klien ini')}</h2><p class=mut>{_('Pemilik selalu bisa. Orang lain tidak bisa sampai Anda menambahkannya.')}</p>"
             + (f"<fieldset><legend class=sr>{_('Orang')}</legend>{team}</fieldset>" if team else f"<p>{_('Belum ada teknisi atau auditor. Tambahkan lewat halaman Pengguna dan peran.')}</p>")
             + f"</section><section class='card pad'><h2>{_('Pastikan ini Anda')}</h2>{confirm(error)}<button class=pri>{_('Buat klien')}</button></section></form>")
@@ -74,15 +75,19 @@ def client_new(d, f=None, people=(), error=None):
 
 
 def client_file(name, ticket, engine, new=True):
-    run = (f".\\vrap-agent.exe setup --enroll {name}.enroll --files D:\\Data --database {_('NAMA_DATABASE')}" if engine == "mssql"
-           else f"sudo vrap-agent setup --enroll {name}.enroll --files /srv/data --database {_('NAMA_DATABASE')}")
+    linux, windows = f"sudo vrap-agent setup --enroll {name}.enroll", f".\\vrap-agent.exe setup --enroll {name}.enroll"
+    db = _("NAMA_DATABASE")
+    runs = {"mssql": [("Windows", f"{windows} --files D:\\Data --database {db}")],
+            "postgres": [("Linux", f"{linux} --files /srv/data --dsn \"host=127.0.0.1 user=backup dbname={db}\"")]}.get(
+        engine, [("Linux", f"{linux} --files /home/{_('NAMA')}/Documents --files /srv/data"), ("Windows", f"{windows} --files \"C:\\Users\\{_('NAMA')}\\Documents\" --files D:\\Data")])
+    note = "" if engine in ("mssql", "postgres") else f"<p>{_('Ulangi --files untuk tiap folder. Di Windows, jalankan PowerShell sebagai Administrator.')}</p>"
     title = _("{name} siap disambungkan", name=e(name)) if new else _("Pendaftaran baru untuk {name}", name=e(name))
     old = "" if new else f"<p>{_('Sandi agent yang lama sudah tidak berlaku. Mesin lama berhenti mengirim backup sampai memakai file baru ini.')}</p>"
     return page(_("Sambungkan mesin"), f"<h1>{title}</h1><section class='card pad'><h2>{_('1. Unduh file pendaftaran')}</h2>{old}"
                 f"<p>{_('File ini berisi kunci klien. Hanya bisa diunduh satu kali, dalam 15 menit. Kirim lewat jalur yang aman.')}</p>"
                 f"<form method=post action=/clients/file>{hidden(ticket=ticket)}<button class=pri>{_('Unduh {file}', file=e(name) + '.enroll')}</button></form></section>"
-                f"<section class='card pad'><h2>{_('2. Jalankan di mesin klien')}</h2><p>{_('Ganti folder dan nama database dengan yang ingin di-backup:')}</p><p><code>{e(run)}</code></p>"
-                f"<p>{_('Sesudah berhasil, hapus file itu dari mesin klien.')}</p></section>"
+                f"<section class='card pad'><h2>{_('2. Jalankan di mesin klien')}</h2><p>{_('Ganti dengan folder yang ingin di-backup:')}</p>{note}" + "".join(f"<p><b>{o}</b><br><code>{e(r)}</code></p>" for o, r in runs)
+                + f"<p>{_('Sesudah berhasil, hapus file itu dari mesin klien.')}</p></section>"
                 f"<section class='card pad'><h2>{_('3. Buat ulang recovery kit')}</h2><p>{_('Tanpa itu, kunci klien ini hilang bila server rusak:')} <code>sudo vrap-server recovery-kit --out vrap-kit.json</code></p></section>"
                 f"<p><a class=btn href='/client/{e(name)}'>{_('Ke halaman klien')}</a></p>")
 
@@ -92,7 +97,7 @@ def client_edit(c, rows, f=None, error=None, form="", done=False):
     bad = error if form != "renew" else None
     owner = WHO.get()["role"] == "owner"
     ask = bad in ("need_code", "code") or f.get("asked")
-    extra = (f"<h3>{_('Masa simpan yang lebih pendek')}</h3><p>{_('Ini mengurangi perlindungan, jadi baru berlaku setelah 24 jam. Pemilik diberi tahu sekarang, dan Anda bisa membatalkannya.')}</p>{hidden(asked='1')}{proof(bad, 'less')}"
+    extra = (f"<h3>{_('Mengurangi perlindungan')}</h3><p>{_('Masa simpan yang lebih pendek, atau alarm yang lebih lambat, baru berlaku setelah 24 jam. Pemilik diberi tahu sekarang, dan Anda bisa membatalkannya.')}</p>{hidden(asked='1')}{proof(bad, 'less')}"
              if ask else confirm(bad))
     body = (f"{alert(error)}" + (f"<p class=done role=status>{_('Pengaturan sudah disimpan.')}</p>" if done else "") + f"<p class=small><a href='/client/{name}'>{name}</a></p><h1>{_('Pengaturan {name}', name=name)}</h1>{waiting(rows)}"
             f"<form class='card pad' method=post action='/client/{name}/settings'>{hidden()}"
@@ -101,12 +106,22 @@ def client_edit(c, rows, f=None, error=None, form="", done=False):
             + field("max_gb", _("Batas penyimpanan, GB"), bad, _("Terpakai {n} GB. Kosongkan untuk tanpa batas.", n=f"{c['used'] / 1e9:.1f}"), value=f["max_gb"] or "", extra="inputmode=decimal autocomplete=off")
             + field("daily", _("Simpan satu per hari selama, hari"), bad, _("Semua backup disimpan {n} hari pertama.", n=c["full"]), value=f["daily"], extra="required inputmode=numeric autocomplete=off")
             + field("monthly", _("Simpan satu per bulan selama, hari"), bad, value=f["monthly"], extra="required inputmode=numeric autocomplete=off")
+            + field("max_age", _("Dianggap terlambat setelah, jam"), bad, _("Backup tiap {n} jam. Untuk laptop yang sering dimatikan, pakai 72 atau lebih.", n=c["every"]), value=f["max_age"], extra="required inputmode=numeric autocomplete=off")
             + f"{extra}<button class=pri>{_('Minta perubahan ini') if ask else _('Simpan')}</button></form>"
             f"<section class='card pad'><h2>{_('Apa yang di-backup')}</h2><p>{_('Folder, database, dan jadwal dipilih di mesin klien, bukan di sini. Jadi server yang dibobol tidak bisa mengambil folder lain.')}</p></section>")
     if owner:
         body += (f"<form class='card pad' method=post action='/client/{name}/renew'>{hidden()}<h2>{_('Pendaftaran baru')}</h2><p>{_('Untuk mesin pengganti, atau bila file pendaftaran bocor. Sandi agent yang lama langsung tidak berlaku; backup yang ada tetap aman.')}</p>"
                  f"{confirm(error if form == 'renew' else None, 'renew-confirm')}<button>{_('Buat pendaftaran baru')}</button></form>")
     return page(_("Pengaturan {name}", name=c["name"]), body, error=bool(error))
+
+
+def accept(c, error=None):
+    """Hanya untuk backup terbaru yang ditandai mencurigakan."""
+    last = c["reports"][-1]
+    return (f"<section class='card pad'><details{' open' if error else ''}><summary>{_('Perubahan ini memang disengaja?')}</summary>"
+            f"<p>{_('Misalnya Anda baru saja merapikan atau memindahkan banyak file. Pastikan dulu isinya, karena backup ini akan dianggap bersih dan menjadi pembanding berikutnya.')}</p>"
+            f"<p>{_('Alasan Anda ikut tertulis di laporan. Titik bersih yang lama tetap disimpan.')}</p>"
+            f"<form method=post action='/client/{e(c['name'])}/accept'>{hidden(id=last['id'])}{proof(error, 'accept')}<button>{_('Anggap backup {id} bersih', id=e(last['id']))}</button></form></details></section>")
 
 
 # ---------- notifikasi
